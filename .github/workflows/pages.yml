@@ -1,0 +1,23 @@
+# Publishes the reports at https://evmlift.github.io/evmlift-perf/, because GitHub shows HTML files as source.
+name: Pages
+on:
+  push:
+    branches: [main]
+    paths: [reports/**, .github/workflows/pages.yml]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: reports
+      - uses: actions/deploy-pages@v5
+        id: deploy

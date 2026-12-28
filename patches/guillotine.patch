@@ -1,0 +1,220 @@
+diff --git a/bench/bench_step.zig b/bench/bench_step.zig
+index bdf8d33c..d7d732fd 100644
+--- a/bench/bench_step.zig
++++ b/bench/bench_step.zig
+@@ -140,7 +140,7 @@ pub fn addBenchSteps(b: *std.Build, options: Options) Steps {
+ 
+     // 100-block Ethereum mainnet replay benchmark (bench/blocks/main.zig)
+     const blocks_mod = b.createModule(.{
+-        .root_source_file = directory.path(b, "blocks/main.zig"),
++        .root_source_file = directory.path(b, "blocks/compare.zig"),
+         .target = options.target,
+         .optimize = options.optimize,
+     });
+@@ -160,6 +160,9 @@ pub fn addBenchSteps(b: *std.Build, options: Options) Steps {
+     blocks_exe.root_module.link_libc = true;
+     if (options.target.result.os.tag == .linux) blocks_exe.root_module.linkSystemLibrary("unwind", .{});
+     blocks_exe.link_emit_relocs = options.blocks.emit_relocs;
++    blocks_exe.root_module.addLibraryPath(b.path("../../bin"));
++    blocks_exe.root_module.addRPathSpecial("$ORIGIN");
++    blocks_exe.root_module.linkSystemLibrary("evmlift_ffi", .{});
+     // Clang's driver forces this symbol so the linker keeps the runtime's
+     // constructor, which registers the at-exit profile writer.
+     if (options.blocks.profile_runtime != null) blocks_exe.forceUndefinedSymbol("__llvm_profile_runtime");
+diff --git a/bench/blocks/main.zig b/bench/blocks/main.zig
+index 5acaf0b9..8ed180b9 100644
+--- a/bench/blocks/main.zig
++++ b/bench/blocks/main.zig
+@@ -37,6 +37,11 @@ pub const JitEvmConfig = blk: {
+     break :blk config;
+ };
+ pub const JitEvmType = evm.Evm(JitEvmConfig);
++pub const LiftEvmType = evm.Evm(blk: {
++    var config = EvmConfig;
++    config.enable_evmlift = true;
++    break :blk config;
++});
+ const KcEvmConfig = blk: {
+     var config = EvmConfig;
+     config.enable_keccak_cache = true;
+@@ -366,9 +371,9 @@ const BundleField = enum {
+     blocks,
+ };
+ 
+-const AccessEntry = evm.tx_runner.AccessListEntry;
++pub const AccessEntry = evm.tx_runner.AccessListEntry;
+ 
+-const Tx = struct {
++pub const Tx = struct {
+     tx_type: u8,
+     from: Address,
+     to: ?Address,
+@@ -392,7 +397,7 @@ const Withdrawal = struct {
+     amount_wei: u256,
+ };
+ 
+-const Block = struct {
++pub const Block = struct {
+     number: u64,
+     hash: [32]u8,
+     parent_hash: [32]u8,
+@@ -1980,6 +1985,7 @@ pub fn executeOneTxValidating(
+     allocator: std.mem.Allocator,
+     vm: anytype,
+     tx: *const Tx,
++    logs: ?*[]const evm.TxLog,
+ ) !Executor.Receipt {
+     const Vm = @TypeOf(vm.*);
+     var res = try evm.tx_runner.executeTxWithOptions(Vm, allocator, vm, .{
+@@ -2000,9 +2006,10 @@ pub fn executeOneTxValidating(
+         .disable_balance_check = false,
+     }, .{
+         .clone_output = false,
+-        .clone_logs = false,
++        // The caller frees nothing: only checks ask for logs.
++        .clone_logs = logs != null,
+     });
+-    defer res.deinit(allocator);
++    if (logs) |to| to.* = res.logs else res.deinit(allocator);
+     return .{ .success = res.success, .gas_used = res.gas_used };
+ }
+ 
+@@ -2098,7 +2105,7 @@ pub fn replayAllBlocksWithMode(
+             const r = if (receipts) |rs|
+                 rs[ti]
+             else if (validating_tx)
+-                try executeOneTxValidating(allocator, vm, &tx)
++                try executeOneTxValidating(allocator, vm, &tx, null)
+             else
+                 try executeOneTx(allocator, db, vm, eips, bundle.chain_id, &blk, &tx, &.{});
+ 
+diff --git a/src/evm.zig b/src/evm.zig
+index 99b6ab20..5eba98f9 100644
+--- a/src/evm.zig
++++ b/src/evm.zig
+@@ -331,6 +331,8 @@ pub fn Evm(config: EvmConfig) type {
+             return @as(usize, @intCast(mix >> shift));
+         }
+         pub const Db = config.DatabaseType;
++        pub const evmlift = if (config.enable_evmlift) @import("evmlift_host.zig").Host(Self) else void;
++        const evmlift_host = @import("evmlift_host.zig");
+         pub const Inspector = config.InspectorType;
+         pub const RuntimePrecompileOverride = @import("evm_config.zig").RuntimePrecompileOverride;
+ 
+@@ -5729,6 +5731,22 @@ pub fn Evm(config: EvmConfig) type {
+             var jit_work: JitWorkFrame = if (comptime config.enable_jit) self.beginJitWorkBeforeLookup() else .{};
+             defer if (comptime config.enable_jit) self.abortJitWork(&jit_work);
+ 
++            if (comptime config.enable_evmlift) {
++                if (code.hash) |hash| if (evmlift_host.find(hash)) |program| {
++                    var out: evmlift_host.Output = undefined;
++                    const ended = evmlift.run(self, program, &frame, &out);
++                    defer evmlift.free(&out);
++                    switch (ended) {
++                        error.REVERT => return self.handleFrameRevert(&frame),
++                        error.Return => return CallResult.success_adopting(
++                            @intCast(frame.gas_remaining),
++                            try self.copyFrameOutput(frame.output_data),
++                        ),
++                        else => return self.handleFrameHalt(ended, code.bytes.len, gas),
++                    }
++                };
++            }
++
+             // Tier 2: hot code runs natively on this frame and ends with the same
+             // statuses as `Frame.interpret`.
+             if (comptime config.enable_jit) {
+@@ -6183,7 +6201,13 @@ pub fn Evm(config: EvmConfig) type {
+                     if (jit_bridge_opt) |bridge| bridge.unpin(prog);
+                 }
+             };
+-            const cached: ?*DispatchCache.Entry = if (jit_prog == null) blk: {
++            const lifted = if (comptime config.enable_evmlift) evmlift_host.find(code_hash) else null;
++            var lifted_out: evmlift_host.Output = undefined;
++            defer if (comptime config.enable_evmlift) {
++                if (lifted != null and lifted_out.outcome != 255) evmlift.free(&lifted_out);
++            };
++            if (comptime config.enable_evmlift) lifted_out.outcome = 255;
++            const cached: ?*DispatchCache.Entry = if (jit_prog == null and lifted == null) blk: {
+                 const entry = self.lookupHintedDispatch(to, code_hash, code_bytes) orelse {
+                     @branchHint(.cold);
+                     if (comptime config.enable_jit) self.abortJitWork(&jit_work);
+@@ -6235,6 +6259,10 @@ pub fn Evm(config: EvmConfig) type {
+             defer frame.deinitBorrowedInPlace(&inline_backing, self.getCallArenaAllocator());
+ 
+             const exit_code: handler_abi.ExitCode = exec: {
++                if (comptime config.enable_evmlift) {
++                    if (lifted) |program|
++                        break :exec handler_abi.exitFromError(Frame.Error, evmlift.run(self, program, &frame, &lifted_out));
++                }
+                 if (comptime config.enable_jit) {
+                     if (jit_prog) |prog| {
+                         const status = jit_bridge_opt.?.executePinned(prog, &frame, code_bytes);
+@@ -6445,7 +6473,13 @@ pub fn Evm(config: EvmConfig) type {
+                     if (jit_bridge_opt) |bridge| bridge.unpin(prog);
+                 }
+             };
+-            const cached: ?*DispatchCache.Entry = if (jit_prog == null) blk: {
++            const lifted = if (comptime config.enable_evmlift) evmlift_host.find(code_hash) else null;
++            var lifted_out: evmlift_host.Output = undefined;
++            defer if (comptime config.enable_evmlift) {
++                if (lifted != null and lifted_out.outcome != 255) evmlift.free(&lifted_out);
++            };
++            if (comptime config.enable_evmlift) lifted_out.outcome = 255;
++            const cached: ?*DispatchCache.Entry = if (jit_prog == null and lifted == null) blk: {
+                 const entry = self.lookupHintedDispatch(code_addr, code_hash, code_bytes) orelse {
+                     @branchHint(.cold);
+                     if (comptime config.enable_jit) self.abortJitWork(&jit_work);
+@@ -6504,6 +6538,10 @@ pub fn Evm(config: EvmConfig) type {
+                 defer frame.deinitBorrowedInPlace(&inline_backing, self.getCallArenaAllocator());
+ 
+                 const exit_code: handler_abi.ExitCode = exec: {
++                    if (comptime config.enable_evmlift) {
++                        if (lifted) |program|
++                            break :exec handler_abi.exitFromError(Frame.Error, evmlift.run(self, program, &frame, &lifted_out));
++                    }
+                     if (comptime config.enable_jit) {
+                         if (jit_prog) |prog| {
+                             const status = jit_bridge_opt.?.executePinned(prog, &frame, code_bytes);
+@@ -6611,6 +6649,10 @@ pub fn Evm(config: EvmConfig) type {
+             defer frame.deinitBorrowedInPlace(&inline_backing, self.getCallArenaAllocator());
+ 
+             const exit_code: handler_abi.ExitCode = exec: {
++                if (comptime config.enable_evmlift) {
++                    if (lifted) |program|
++                        break :exec handler_abi.exitFromError(Frame.Error, evmlift.run(self, program, &frame, &lifted_out));
++                }
+                 if (comptime config.enable_jit) {
+                     if (jit_prog) |prog| {
+                         const status = jit_bridge_opt.?.executePinned(prog, &frame, code_bytes);
+diff --git a/src/evm_config.zig b/src/evm_config.zig
+index 52f81a50..fbfa4115 100644
+--- a/src/evm_config.zig
++++ b/src/evm_config.zig
+@@ -282,6 +282,8 @@ pub const EvmConfig = struct {
+     /// every other configuration interprets. When false, `Evm` carries no JIT
+     /// state and no JIT code.
+     enable_jit: bool = false,
++    /// Run contracts that evmlift compiled natively (`evmlift_host.zig`).
++    enable_evmlift: bool = false,
+     /// Opt-in bounded thread-local Keccak-256 cache for inputs <= 128 bytes
+     /// (matching alloy-primitives/keccak-cache-global). Off by default.
+     enable_keccak_cache: bool = false,
+diff --git a/src/root.zig b/src/root.zig
+index e791854b..1a0ba9ac 100644
+--- a/src/root.zig
++++ b/src/root.zig
+@@ -213,11 +213,13 @@ pub const DefaultBlockInfo = BlockInfo; // Alias for compatibility
+ pub const BlockInfoConfig = @import("frame/block_info_config.zig").BlockInfoConfig;
+ pub const CallParams = @import("frame/call_params.zig").CallParams({});
+ pub const CallResult = @import("frame/call_result.zig").CallResult({});
++pub const TxLog = @import("frame/call_result.zig").Log;
+ pub const CreatedContracts = @import("storage/created_contracts.zig").CreatedContracts;
+ pub const Database = @import("storage/database.zig").Database;
+ pub const SlotStore = @import("storage/slot_store.zig").SlotStore;
+ pub const SlotKey = @import("storage/slot_key.zig").SlotKey;
+ pub const slot_hash = @import("storage/slot_hash.zig");
++pub const evmlift_host = @import("evmlift_host.zig");
+ pub const undo_log = @import("storage/undo_log.zig");
+ pub const UndoLog = undo_log.UndoLog;
+ pub const Account = @import("storage/database_interface_account.zig").Account;

@@ -1,0 +1,33 @@
+diff --git a/crates/evmlift-bench/src/hybrid.rs b/crates/evmlift-bench/src/hybrid.rs
+index f9b99ce..0d1bc1e 100644
+--- a/crates/evmlift-bench/src/hybrid.rs
++++ b/crates/evmlift-bench/src/hybrid.rs
+@@ -69,13 +69,15 @@ pub struct Execution {
+     pub frames: Frames,
+ }
+ 
+-pub fn run(transaction: &Prepared, programs: &Rc<Programs>) -> Result<Execution, String> {
++pub fn build(transaction: &Prepared, programs: &Rc<Programs>) -> Hybrid {
+     let Prepared { tx, block, cfg, prestate, .. } = transaction;
+     let context = Context::mainnet().with_db(prestate.clone()).with_cfg(cfg.clone());
+     let evm = context.with_block(block.clone()).with_tx(tx.clone()).build_mainnet();
+-    let mut hybrid = Hybrid::new(evm, programs.clone());
+-    let result =
+-        MainnetHandler::<_, EVMError<NotCaptured>, _>::default().run(&mut hybrid).map_err(|e| e.to_string())?;
++    Hybrid::new(evm, programs.clone())
++}
++
++pub fn transact(hybrid: &mut Hybrid) -> Result<Execution, String> {
++    let result = MainnetHandler::<_, EVMError<NotCaptured>, _>::default().run(hybrid).map_err(|e| e.to_string())?;
+     Ok(Execution { result, state: hybrid.evm.ctx.journal_mut().finalize(), frames: hybrid.frames })
+ }
+ 
+@@ -441,7 +443,7 @@ mod tests {
+                 let artifact = Artifact::from_bytecode(code, &[], &[], &Options::default()).unwrap();
+                 (keccak256(code), artifact.bind(code).unwrap())
+             };
+-            run(&transaction, &Rc::new(compiled.iter().map(program).collect())).unwrap()
++            transact(&mut build(&transaction, &Rc::new(compiled.iter().map(program).collect()))).unwrap()
+         };
+         let [first, second] = &codes;
+         let revm = run_with(&[]);

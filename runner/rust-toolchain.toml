@@ -1,0 +1,4 @@
+[toolchain]
+# evm2 dispatches its interpreter with tail calls, which only nightly has.
+channel = "nightly-2026-11-25"
+profile = "minimal"

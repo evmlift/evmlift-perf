@@ -1,0 +1,9 @@
+# The same for every engine in Rust.
+[build]
+rustflags = ["-Ctarget-cpu=native"]
+target-dir = "target"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

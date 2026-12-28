@@ -1,0 +1,27 @@
+# Not in one workspace with revm: the two need versions of alloy-eip7928 that exclude each other.
+[package]
+name = "runner-evm2"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+alloy-consensus = { version = "2.4", default-features = false, features = ["std", "k256"] }
+alloy-eips = { version = "2.4", default-features = false }
+alloy-primitives = { version = "1", features = ["map", "serde"] }
+common = { path = "../common" }
+evm2 = { path = "../../engines/evm2/crates/evm2", features = ["nightly"] }
+evm2-jit-context = { path = "../../engines/evm2/crates/jit/context" }
+evm2-jit-llvm = { path = "../../engines/evm2/crates/jit/llvm" }
+evm2-jit-runtime = { path = "../../engines/evm2/crates/jit/runtime", features = ["llvm", "asm-keccak"] }
+evmlift = { path = "../../engines/evmlift/crates/evmlift" }
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = { version = "0.4", default-features = false }
+
+[build-dependencies]
+evm2-jit-build = { path = "../../engines/evm2/crates/jit/build" }

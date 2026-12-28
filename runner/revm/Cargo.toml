@@ -1,0 +1,19 @@
+[package]
+name = "runner-revm"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+alloy-consensus = { version = "2.4", default-features = false, features = ["std", "k256"] }
+alloy-eips = { version = "2.4", default-features = false }
+common = { path = "../common" }
+evmlift = { path = "../../engines/evmlift/crates/evmlift" }
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
+revm = { version = "42", features = ["asm-keccak", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = { version = "0.4", default-features = false }

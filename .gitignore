@@ -1,0 +1,4 @@
+/bin/
+/runner/target/
+/tools/
+__pycache__/
