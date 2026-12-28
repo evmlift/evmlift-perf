@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EVM performance on mainnet transactions</title>
+<style>
+:root { color-scheme: light; --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7;
+  --axis: #c2c2c2; --lift: #257de0; --jit: #f47230; --interpreter: #8c8c8c; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --page: #0b0b0b; --surface: #191919; --ink: #efefef;
+  --ink-2: #9c9c9c; --grid: #303030; --axis: #474747; --lift: #338ced; --jit: #e76624; --interpreter: #858585; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 32px 16px; }
+h1 { font-size: 24px; line-height: 1.25; margin: 0; }
+h2 { font-size: 17px; margin: 0; }
+p { margin: 4px 0 0; color: var(--ink-2); }
+.hero { font-size: 72px; font-weight: 650; line-height: 1.1; margin-top: 12px; }
+.hero small { display: block; font-size: 17px; font-weight: 400; line-height: 1.5; }
+section { background: var(--surface); border: 1px solid var(--grid); border-radius: 12px; padding: 20px; margin-top: 20px; }
+.notes p { margin-top: 10px; font-size: 13px; }
+.notes b { color: var(--ink); font-weight: 600; }
+.notes a, .projects a, h1 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+h1 sup a { text-decoration: none; }
+.projects table { width: 100%; }
+.projects th, .projects td { text-align: left; padding-left: 0; }
+.projects td:nth-child(2), .projects td:last-child { white-space: normal; }
+.projects td { vertical-align: top; }
+sup { line-height: 0; }
+sup a { color: inherit; text-decoration: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 14px 0 8px; font-size: 13px; color: var(--ink-2); }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.lift { background: var(--lift); } .jit { background: var(--jit); } .interpreter { background: var(--interpreter); }
+.row { display: grid; grid-template-columns: 160px 1fr; align-items: center; gap: 12px; min-height: 34px; border-radius: 6px; }
+.row:not(.axis):hover, .row:focus-visible { background: var(--page); outline: none; }
+.row:focus-visible { box-shadow: 0 0 0 2px var(--lift); }
+.plot { position: relative; height: 34px; }
+.value { font-weight: 600; font-variant-numeric: tabular-nums; }
+.bars .row, .dots .row:has(.value) { grid-template-columns: 160px 1fr 48px; }
+.dots:not(.spread) .axis { grid-template-columns: 160px 1fr 48px; }
+.bar { position: absolute; left: 0; top: 7px; height: 20px; border-radius: 0 4px 4px 0; }
+.bars .plot { border-left: 1px solid var(--axis); }
+.grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
+.link { position: absolute; top: 16px; height: 2px; background: var(--axis); }
+.dot { position: absolute; top: 10px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; border: 2px solid var(--surface); }
+.range { position: absolute; top: 16px; height: 2px; }
+.half { position: absolute; top: 13px; height: 8px; border-radius: 4px; opacity: 0.45; }
+.revm-line { position: absolute; top: 0; bottom: 0; border-left: 1.5px dashed var(--ink-2); }
+.dots .plot { margin: 0 8px; }
+.axis { min-height: 22px; }
+.axis .plot { height: 22px; font-size: 12px; color: var(--ink-2); }
+.axis .plot span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.scroll { overflow-x: auto; margin-top: 12px; }
+table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--grid); }
+th { color: var(--ink-2); font-weight: 500; vertical-align: bottom; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+td { white-space: nowrap; }
+#tip { position: fixed; z-index: 1; padding: 8px 10px; border-radius: 8px; background: var(--ink); color: var(--surface);
+  font-size: 13px; white-space: pre; pointer-events: none; }
+@media (max-width: 560px) {
+  .row, .bars .row, .dots .row:has(.value), .dots:not(.spread) .axis { grid-template-columns: 1fr 48px; gap: 0 8px; }
+  .spread .row { grid-template-columns: 1fr; }
+  .name { grid-column: 1 / -1; font-size: 13px; margin-top: 6px; }
+  .plot, .bar { height: 24px; } .bar { top: 2px; height: 20px; }
+  .link, .range { top: 11px; } .dot { top: 5px; } .half { top: 8px; }
+  .axis .name { display: none; }
+}
+</style>
+<main>
+<header>
+<h1><a href="https://github.com/evmts/guillotine">Guillotine</a> + <a href="https://github.com/evmlift/evmlift">evmlift</a><sup><a href="#note-1">1</a></sup> is the fastest<sup><a href="#note-2">2</a></sup> of 8 engines</h1>
+<div class="hero">2.39x<small>the speed of revm, on 2,000 Ethereum mainnet transactions<sup><a href="#note-3">3</a></sup></small></div>
+<p>It is the fastest on 1,549 of the 2,000 transactions<sup><a href="#note-4">4</a></sup>.</p>
+</header>
+<section><h2>Speed against revm</h2>
+<p>All transactions on one core, longer is faster.</p>
+<div class="legend"><span><i class="key lift"></i>with evmlift<sup><a href="#note-1">1</a></sup></span><span><i class="key jit"></i>own JIT</span><span><i class="key interpreter"></i>interpreter only</span></div><div class="bars"><div class="row" tabindex="0" data-tip="2.39x revm, 95% interval 2.38 to 2.40
+226.4 ms for all transactions"><span class="name">Guillotine + evmlift</span><span class="plot"><i class="bar lift" style="width:100.00%"></i></span><span class="value">2.39x</span></div><div class="row" tabindex="0" data-tip="2.05x revm, 95% interval 2.05 to 2.05
+264.1 ms for all transactions"><span class="name">evm2 JIT</span><span class="plot"><i class="bar jit" style="width:85.90%"></i></span><span class="value">2.05x</span></div><div class="row" tabindex="0" data-tip="1.95x revm, 95% interval 1.95 to 1.96
+277.0 ms for all transactions"><span class="name">Guillotine JIT</span><span class="plot"><i class="bar jit" style="width:81.87%"></i></span><span class="value">1.95x</span></div><div class="row" tabindex="0" data-tip="1.90x revm, 95% interval 1.90 to 1.90
+284.6 ms for all transactions"><span class="name">evm2 + evmlift</span><span class="plot"><i class="bar lift" style="width:79.62%"></i></span><span class="value">1.90x</span></div><div class="row" tabindex="0" data-tip="1.69x revm, 95% interval 1.69 to 1.70
+319.4 ms for all transactions"><span class="name">revm + evmlift</span><span class="plot"><i class="bar lift" style="width:71.01%"></i></span><span class="value">1.69x</span></div><div class="row" tabindex="0" data-tip="1.65x revm, 95% interval 1.64 to 1.66
+327.6 ms for all transactions"><span class="name">Guillotine</span><span class="plot"><i class="bar interpreter" style="width:69.04%"></i></span><span class="value">1.65x</span></div><div class="row" tabindex="0" data-tip="1.25x revm, 95% interval 1.25 to 1.25
+433.7 ms for all transactions"><span class="name">evm2</span><span class="plot"><i class="bar interpreter" style="width:52.33%"></i></span><span class="value">1.25x</span></div><div class="row" tabindex="0" data-tip="1.00x revm, 95% interval 1.00 to 1.00
+541.8 ms for all transactions"><span class="name">revm</span><span class="plot"><i class="bar interpreter" style="width:41.90%"></i></span><span class="value">1.00x</span></div></div></section>
+<section class="projects"><h2>What was measured</h2>
+<div class="scroll"><table><thead><tr><th>project</th><th></th><th>version</th><th>commit</th></tr></thead>
+<tbody><tr><td><a href="https://github.com/bluealloy/revm">revm</a></td><td>EVM in Rust, used by Reth and Foundry</td><td>42.0.1</td>
+<td><a href="https://github.com/bluealloy/revm/tree/fbb0028e10fac9ba97316463478bce1284fc0edd">fbb0028</a></td></tr><tr><td><a href="https://github.com/evmts/guillotine">Guillotine</a></td><td>EVM in Zig, with its own JIT</td><td>0.1.1</td>
+<td><a href="https://github.com/evmts/guillotine/tree/a6b1e0cc236735cf88be89c5827d227e7a1d86b4">a6b1e0c</a> + patch</td></tr><tr><td><a href="https://github.com/alloy-rs/evm2">evm2</a></td><td>EVM in Rust, with its own JIT, which uses LLVM</td><td>1.0.0</td>
+<td><a href="https://github.com/alloy-rs/evm2/tree/6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69">6ebb434</a></td></tr><tr><td><a href="https://github.com/evmlift/evmlift">evmlift</a></td><td>JIT compiler for Solidity contracts, to be used in an EVM</td><td>0.1.0</td>
+<td><a href="https://github.com/evmlift/evmlift/tree/f5384cc5fec745f160cfcb48ccb357054d19f302">f5384cc</a> + patch</td></tr></tbody></table></div>
+<p>The <a href="https://github.com/evmlift/evmlift-perf/tree/d9872e4aef60165c4978e38a203bf550b32851d7/patches">patches</a> only connect evmlift and the benchmark.</p></section>
+<section><h2>What evmlift adds to each interpreter</h2>
+<p>Time for all transactions, further left is faster. The number is the speedup from adding evmlift.</p>
+<div class="legend"><span><i class="key lift"></i>with evmlift<sup><a href="#note-1">1</a></sup></span><span><i class="key jit"></i>own JIT</span><span><i class="key interpreter"></i>interpreter only</span></div><div class="dots"><div class="row" tabindex="0" data-tip="541.8 ms  revm
+319.4 ms  revm + evmlift"><span class="name">revm</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:25.00%"></i><i class="grid" style="left:50.00%"></i><i class="grid" style="left:75.00%"></i><i class="grid" style="left:100.00%"></i><i class="link" style="left:29.85%;width:55.60%"></i><i class="dot interpreter" style="left:85.44%"></i><i class="dot lift" style="left:29.85%"></i></span><span class="value">1.69x</span></div><div class="row" tabindex="0" data-tip="433.7 ms  evm2
+264.1 ms  evm2 JIT
+284.6 ms  evm2 + evmlift"><span class="name">evm2</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:25.00%"></i><i class="grid" style="left:50.00%"></i><i class="grid" style="left:75.00%"></i><i class="grid" style="left:100.00%"></i><i class="link" style="left:16.02%;width:42.40%"></i><i class="dot interpreter" style="left:58.41%"></i><i class="dot jit" style="left:16.02%"></i><i class="dot lift" style="left:21.15%"></i></span><span class="value">1.52x</span></div><div class="row" tabindex="0" data-tip="327.6 ms  Guillotine
+277.0 ms  Guillotine JIT
+226.4 ms  Guillotine + evmlift"><span class="name">Guillotine</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:25.00%"></i><i class="grid" style="left:50.00%"></i><i class="grid" style="left:75.00%"></i><i class="grid" style="left:100.00%"></i><i class="link" style="left:6.60%;width:25.31%"></i><i class="dot interpreter" style="left:31.91%"></i><i class="dot jit" style="left:19.25%"></i><i class="dot lift" style="left:6.60%"></i></span><span class="value">1.45x</span></div><div class="row axis"><span class="name"></span><span class="plot"><span style="left:0.00%">200 ms</span><span style="left:25.00%">300 ms</span><span style="left:50.00%">400 ms</span><span style="left:75.00%">500 ms</span><span style="left:100.00%">600 ms</span></span></div></div></section>
+<section><h2>Single transactions against revm</h2>
+<p>Dot: median transaction. Thick line: the middle half of all transactions. Thin line: the middle 90%. Dashed: revm,
+1x.</p>
+<div class="legend"><span><i class="key lift"></i>with evmlift<sup><a href="#note-1">1</a></sup></span><span><i class="key jit"></i>own JIT</span><span><i class="key interpreter"></i>interpreter only</span></div><div class="dots spread"><div class="row" tabindex="0" data-tip="2.08x  median
+1.76x to 2.67x  middle half
+1.40x to 3.74x  middle 90%"><span class="name">Guillotine + evmlift</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:26.72%"></i><i class="grid" style="left:53.44%"></i><i class="grid" style="left:80.16%"></i><i class="revm-line" style="left:26.72%"></i><i class="range lift" style="left:37.45%;width:62.55%"></i><i class="half lift" style="left:47.03%;width:24.42%"></i><i class="dot lift" style="left:55.67%"></i></span></div><div class="row" tabindex="0" data-tip="1.70x  median
+1.49x to 1.98x  middle half
+1.09x to 2.85x  middle 90%"><span class="name">evm2 JIT</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:26.72%"></i><i class="grid" style="left:53.44%"></i><i class="grid" style="left:80.16%"></i><i class="revm-line" style="left:26.72%"></i><i class="range jit" style="left:29.15%;width:46.88%"></i><i class="half jit" style="left:39.72%;width:13.25%"></i><i class="dot jit" style="left:45.35%"></i></span></div><div class="row" tabindex="0" data-tip="1.64x  median
+1.37x to 1.97x  middle half
+1.07x to 2.76x  middle 90%"><span class="name">Guillotine JIT</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:26.72%"></i><i class="grid" style="left:53.44%"></i><i class="grid" style="left:80.16%"></i><i class="revm-line" style="left:26.72%"></i><i class="range jit" style="left:28.70%;width:44.97%"></i><i class="half jit" style="left:36.51%;width:16.26%"></i><i class="dot jit" style="left:43.83%"></i></span></div><div class="row" tabindex="0" data-tip="1.61x  median
+1.37x to 2.18x  middle half
+1.08x to 2.93x  middle 90%"><span class="name">evm2 + evmlift</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:26.72%"></i><i class="grid" style="left:53.44%"></i><i class="grid" style="left:80.16%"></i><i class="revm-line" style="left:26.72%"></i><i class="range lift" style="left:28.93%;width:49.29%"></i><i class="half lift" style="left:36.69%;width:21.64%"></i><i class="dot lift" style="left:42.99%"></i></span></div><div class="row" tabindex="0" data-tip="1.47x  median
+1.30x to 2.19x  middle half
+1.01x to 3.01x  middle 90%"><span class="name">revm + evmlift</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:26.72%"></i><i class="grid" style="left:53.44%"></i><i class="grid" style="left:80.16%"></i><i class="revm-line" style="left:26.72%"></i><i class="range lift" style="left:27.05%;width:53.48%"></i><i class="half lift" style="left:34.71%;width:23.77%"></i><i class="dot lift" style="left:39.27%"></i></span></div><div class="row" tabindex="0" data-tip="1.56x  median
+1.50x to 1.64x  middle half
+1.28x to 1.81x  middle 90%"><span class="name">Guillotine</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:26.72%"></i><i class="grid" style="left:53.44%"></i><i class="grid" style="left:80.16%"></i><i class="revm-line" style="left:26.72%"></i><i class="range interpreter" style="left:34.15%;width:14.28%"></i><i class="half interpreter" style="left:40.08%;width:3.85%"></i><i class="dot interpreter" style="left:41.71%"></i></span></div><div class="row" tabindex="0" data-tip="1.18x  median
+1.14x to 1.22x  middle half
+1.02x to 1.32x  middle 90%"><span class="name">evm2</span><span class="plot"><i class="grid" style="left:0.00%"></i><i class="grid" style="left:26.72%"></i><i class="grid" style="left:53.44%"></i><i class="grid" style="left:80.16%"></i><i class="revm-line" style="left:26.72%"></i><i class="range interpreter" style="left:27.38%;width:7.99%"></i><i class="half interpreter" style="left:30.44%;width:2.13%"></i><i class="dot interpreter" style="left:31.51%"></i></span></div><div class="row axis"><span class="name"></span><span class="plot"><span style="left:0.00%">0x</span><span style="left:26.72%">1x</span><span style="left:53.44%">2x</span><span style="left:80.16%">3x</span></span></div></div></section>
+<section><h2>All numbers</h2>
+<div class="scroll"><table><thead><tr><th>engine</th><th>min (ms)</th><th>p50 (ms)</th><th>max (ms)</th><th>speed vs. revm [95%]</th><th>median transaction vs. revm</th><th>transactions faster than revm</th><th>CPU time to start and check</th><th>match with the chain</th></tr></thead><tbody><tr><td>Guillotine + evmlift</td><td>222.0</td><td>226.4</td><td>236.1</td><td>2.39x [2.38, 2.40]</td><td>2.08x</td><td>99.9%</td><td>13 s</td><td>2000 of 2000</td></tr><tr><td>evm2 JIT</td><td>261.4</td><td>264.1</td><td>269.5</td><td>2.05x [2.05, 2.05]</td><td>1.70x</td><td>97.2%</td><td>824 s</td><td>2000 of 2000</td></tr><tr><td>Guillotine JIT</td><td>272.4</td><td>277.0</td><td>285.1</td><td>1.95x [1.95, 1.96]</td><td>1.64x</td><td>97.2%</td><td>2 s</td><td>2000 of 2000</td></tr><tr><td>evm2 + evmlift</td><td>282.6</td><td>284.6</td><td>290.2</td><td>1.90x [1.90, 1.90]</td><td>1.61x</td><td>98.4%</td><td>14 s</td><td>2000 of 2000</td></tr><tr><td>revm + evmlift</td><td>315.8</td><td>319.4</td><td>325.9</td><td>1.69x [1.69, 1.70]</td><td>1.47x</td><td>97.2%</td><td>14 s</td><td>2000 of 2000</td></tr><tr><td>Guillotine</td><td>321.9</td><td>327.6</td><td>343.2</td><td>1.65x [1.64, 1.66]</td><td>1.56x</td><td>99.8%</td><td>0 s</td><td>2000 of 2000</td></tr><tr><td>evm2</td><td>428.6</td><td>433.7</td><td>445.0</td><td>1.25x [1.25, 1.25]</td><td>1.18x</td><td>96.4%</td><td>2 s</td><td>2000 of 2000</td></tr><tr><td>revm</td><td>535.3</td><td>541.8</td><td>549.2</td><td>1.00x [1.00, 1.00]</td><td>1.00x</td><td>0.0%</td><td>2 s</td><td>2000 of 2000</td></tr></tbody></table></div></section>
+<section class="notes"><h2>Notes</h2>
+<p id="note-1"><sup>1</sup> <b>+ evmlift:</b> <a href="https://github.com/evmlift/evmlift">evmlift</a> is only a
+compiler. It takes the place of an EVM's JIT and has no interpreter, so it cannot run alone: “Guillotine + evmlift” is
+Guillotine with evmlift instead of its own JIT.</p>
+<p id="note-2"><sup>2</sup> <b>Fastest</b> is the engine with the least time to execute all 2,000 transactions, one after
+the other. Compiling and reading the transactions do not count.</p>
+<p><b>Test environment.</b> Google Cloud c4d-standard-8: AMD EPYC 9B45, 4 cores, SMT off, 30 GiB, Debian GNU/Linux 13 (trixie), Linux 6.12.121+deb13-cloud-amd64. 3 processes of every engine, 40 rounds, in random order, on one core reserved for the measurement. Measured on 2026-12-28.</p>
+<p><b>Reproduce.</b> <a href="2026-12-28.json">2026-12-28.json</a> has the input and the results of this report. The input includes the
+commit of <a href="https://github.com/evmlift/evmlift-perf/tree/d9872e4aef60165c4978e38a203bf550b32851d7">evmlift-perf</a> that measures it again.</p>
+<p id="note-3"><sup>3</sup> <b>Transactions:</b> the batch <a href="https://github.com/evmlift/evmlift/tree/f5384cc5fec745f160cfcb48ccb357054d19f302/corpus/transactions/2026-12">2026-12</a>
+of evmlift's transaction corpus, from blocks 23,993,340 to 26,674,826 (December 2025 to December 2026). Status, gas, logs and
+all changes of the state are compared with the chain.</p>
+<p><b>This is not an average of mainnet.</b> The batch is spread evenly over contracts that evmlift can compile, and every
+transaction in it calls at least one of them.</p><p id="note-4"><sup>4</sup> <b>Not on all of them,</b> and one reason is that not every contract is compiled. evmlift
+needs the Solidity source code, and here it has that for contracts that get 47% of the calls. The interpreter runs
+the other calls. The JITs need only the bytecode, so they compile nearly every contract.</p></section>
+</main>
+<div id="tip" role="status" hidden></div>
+<script>
+const tip = document.getElementById("tip");
+function show(row, x, y) {
+  tip.textContent = row.dataset.tip;
+  tip.hidden = false;
+  tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - tip.offsetWidth - 8)) + "px";
+  tip.style.top = (y + 14 + tip.offsetHeight > innerHeight ? y - tip.offsetHeight - 14 : y + 14) + "px";
+}
+for (const row of document.querySelectorAll("[data-tip]")) {
+  row.addEventListener("pointermove", (event) => show(row, event.clientX, event.clientY));
+  row.addEventListener("pointerleave", () => (tip.hidden = true));
+  row.addEventListener("focus", () => { const box = row.getBoundingClientRect(); show(row, box.left, box.bottom - 14); });
+  row.addEventListener("blur", () => (tip.hidden = true));
+}
+</script>
+</html>

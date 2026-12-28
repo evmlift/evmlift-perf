@@ -3,6 +3,23 @@
 Compares [evmlift](https://github.com/evmlift/evmlift) with other EVMs on real transactions, and runs it inside of
 three of them.
 
+**[Full report, with charts](https://evmlift.github.io/evmlift-perf/2026-12-28.html)**, and [its input and results as JSON](reports/2026-12-28.json)
+
+| engine | min (ms) | p50 (ms) | max (ms) | speed against revm |
+|---|---|---|---|---|
+| **guillotine + evmlift** | 222.0 | 226.4 | 236.1 | 2.39x |
+| evm2-jit | 261.4 | 264.1 | 269.5 | 2.05x |
+| guillotine-jit | 272.4 | 277.0 | 285.1 | 1.95x |
+| **evm2 + evmlift** | 282.6 | 284.6 | 290.2 | 1.90x |
+| **revm + evmlift** | 315.8 | 319.4 | 325.9 | 1.69x |
+| guillotine | 321.9 | 327.6 | 343.2 | 1.65x |
+| evm2 | 428.6 | 433.7 | 445.0 | 1.25x |
+| revm | 535.3 | 541.8 | 549.2 | 1.00x |
+
+Measured with `setup.sh` and `bench.py` on Google Cloud, instance type c4d-standard-8: AMD EPYC 9B45 (Zen 5), 4 cores,
+SMT off, 30 GiB, Debian 13. The engines were built on another Zen 5 CPU. 3 processes of every engine, 40 runs each, on a
+core reserved for them. All engines match the chain on all 2,000 transactions.
+
 - **Transactions:** the batch [2026-12][batch] of evmlift's transaction corpus: 2,000 transactions of Ethereum mainnet,
   each executed on the state that it had on the chain. Status, gas, logs and all changes of the state must be those of
   the chain.
