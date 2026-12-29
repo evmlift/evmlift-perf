@@ -213,7 +213,8 @@ def spread_chart(results):
 def html(path, input, results):
     best, winner = next(iter(results.items()))
     corpus, count = input["corpus"], input["corpus"]["count"]
-    wins = sum(min(times) == times[0] for times in zip(*(r["transaction_ns"] for r in results.values())))
+    winners = [min(zip(times, results))[1] for times in zip(*(r["transaction_ns"] for r in results.values()))]
+    wins = sum(kind(name) == "lift" if kind(best) == "lift" else name == best for name in winners)
     lift = mark(1) if kind(best) == "lift" else ""
     coverage = next((r["native_calls"] / r["calls"] for n, r in results.items() if kind(n) == "lift" and r["calls"]), None)
     notes = LIFT_NOTE if any(kind(name) == "lift" for name in results) else ""
@@ -249,7 +250,7 @@ it cannot translate exactly. Here, {coverage:.1%} of the calls run in its native
 <header>
 <h1>{headline}{lift} is the fastest{mark(2)} of {len(results)} engines</h1>
 <div class="hero">{winner['speed']:.2f}x<small>the speed of revm, on {count:,} Ethereum mainnet transactions{mark(3)}</small></div>
-<p>It is the fastest on {wins:,} of the {count:,} transactions{not_all}.</p>
+<p>{"An engine with evmlift" if lift else "It"} is the fastest on {wins:,} of the {count:,} transactions{not_all}.</p>
 </header>
 <section><h2>Speed against revm</h2>
 <p>All transactions on one core, longer is faster.</p>
