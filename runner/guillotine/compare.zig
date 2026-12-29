@@ -1,4 +1,4 @@
-//! runner-guillotine ENGINE BATCH.BIN RECIPES, where ENGINE is `guillotine` (its interpreter), `guillotine-jit` (every
+//! runner-guillotine ENGINE BATCH.BIN, where ENGINE is `guillotine` (its interpreter), `guillotine-jit` (every
 //! contract is compiled on its first call) or `guillotine+evmlift`. The batch comes from `runner-revm export`. The commands are those of `common::serve`.
 const std = @import("std");
 const evm = @import("guillotine");
@@ -199,7 +199,7 @@ fn verify(logs: []const evm.TxLog, db: *evm.Database, it: *const Item, receipt: 
     return null;
 }
 
-const Ctx = struct { io: std.Io, name: []const u8, recipes: [:0]const u8, items: []Item, codes: []Code, err: ?anyerror = null };
+const Ctx = struct { io: std.Io, name: []const u8, items: []Item, codes: []Code, err: ?anyerror = null };
 
 fn work(comptime Vm: type, ctx: *Ctx) !void {
     // As Guillotine's own replay does it.
@@ -217,7 +217,7 @@ fn work(comptime Vm: type, ctx: *Ctx) !void {
     if (comptime Vm.evmlift != void) {
         const codes = try al.alloc(evm.evmlift_host.Code, ctx.codes.len);
         for (codes, ctx.codes) |*to, from| to.* = .{ .hash = from.hash, .bytes = .{ .ptr = from.bytes.ptr, .len = from.bytes.len } };
-        compiled = Vm.evmlift.open(ctx.recipes, codes);
+        compiled = Vm.evmlift.open(codes);
     }
     var out_buf: [65536]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(ctx.io, &out_buf);
@@ -294,7 +294,7 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [65536]u8 = undefined;
     var reader = file.reader(init.io, &buffer);
     var in: In = .{ .data = try reader.interface.allocRemaining(arena, .unlimited) };
-    var ctx: Ctx = .{ .io = init.io, .name = args[1], .recipes = args[3], .items = undefined, .codes = undefined };
+    var ctx: Ctx = .{ .io = init.io, .name = args[1], .items = undefined, .codes = undefined };
     ctx.items = try load(arena, &in, &ctx.codes);
     const thread = try std.Thread.spawn(.{ .stack_size = 1 << 30 }, threadMain, .{&ctx});
     thread.join();

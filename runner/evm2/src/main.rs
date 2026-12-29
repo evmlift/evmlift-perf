@@ -1,4 +1,4 @@
-//! runner-evm2 ENGINE BATCH RECIPES, where ENGINE is `evm2`, `evm2-jit` or `evm2+evmlift`.
+//! runner-evm2 ENGINE BATCH, where ENGINE is `evm2`, `evm2-jit` or `evm2+evmlift`.
 
 // evmlift-bench's modules take these types from revm.
 extern crate self as revm;
@@ -28,7 +28,9 @@ use alloy_primitives::{Address, B256, U256, keccak256};
 use evm2::bytecode::Bytecode;
 use evm2::env::BlockEnvExt;
 use evm2::ethereum::{RecoveredTxEnvelope, TxEnvelope, ethereum_tx_registry};
-use evm2::evm::{AccountChangeRef, AccountInfo, Database, Db, StateChangeSink, StateChangeSource, StorageChange};
+use evm2::evm::{
+    AccountChangeRef, AccountInfo, CacheDB, Database, Db, StateChangeSink, StateChangeSource, StorageChange,
+};
 use evm2::{BaseEvmTypes, Evm, InterpreterRunner, Precompiles, SpecId, TxResultWithState};
 
 use common::{Engine, Run};
@@ -66,6 +68,26 @@ impl Database for Prestate {
     }
     fn get_block_hash(&mut self, number: &U256) -> Result<B256, NotCaptured> {
         self.data.block_hashes.get(&number.to()).copied().ok_or_else(|| NotCaptured(format!("hash of block {number}")))
+    }
+}
+
+impl Prestate {
+    /// For evm2's in-memory database: everything that the transaction reads.
+    fn fill(&self, database: &mut CacheDB<impl Sized>) {
+        for (address, info) in self.accounts.iter() {
+            match info {
+                Some(info) => database.insert_account_info(address, info.clone()),
+                None => drop(database.cache.accounts.insert(*address, None)),
+            }
+        }
+        for (address, account) in &self.data.pre {
+            for (slot, value) in &account.storage {
+                database.insert_account_storage(address, slot, value);
+            }
+        }
+        for (number, hash) in &self.data.block_hashes {
+            database.insert_block_hash(&U256::from(*number), hash);
+        }
     }
 }
 
@@ -217,13 +239,13 @@ fn verify(t: &Prepared, outcome: &Outcome) -> Result<(), String> {
 fn main() {
     common::on_large_stack(|| {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let [name, batch, recipes] = &args[..] else { panic!("usage: runner-evm2 ENGINE BATCH RECIPES") };
+        let [name, batch] = &args[..] else { panic!("usage: runner-evm2 ENGINE BATCH") };
         let (transactions, codes) = read(Path::new(batch));
         let (new_runner, compiled): (NewRunner, usize) = match &name[..] {
             "evm2" => (Box::new(|| None), 0),
             "evm2+evmlift" => {
                 let codes: Vec<_> = codes.iter().map(|(hash, code)| (hash.0, code.original_byte_slice())).collect();
-                let (programs, compiled) = native::compile(Path::new(recipes), &codes);
+                let (programs, compiled) = native::compile(&codes);
                 let runner = move || native::Runner { programs: programs.clone(), env: Default::default() };
                 (Box::new(move || Some(Arc::new(runner()))), compiled)
             }
@@ -234,7 +256,7 @@ fn main() {
             }
             _ => panic!("no engine {name}"),
         };
-        common::serve(&mut Evm2 { transactions, new_runner }, compiled);
+        common::serve(&mut Evm2 { transactions, new_runner, evm: None }, compiled);
     });
 }
 
@@ -244,6 +266,8 @@ type NewRunner = Box<dyn Fn() -> Option<Arc<dyn InterpreterRunner<BaseEvmTypes>>
 struct Evm2 {
     transactions: Vec<Prepared>,
     new_runner: NewRunner,
+    /// The same for all transactions, so that it has its buffers.
+    evm: Option<Evm<'static, BaseEvmTypes>>,
 }
 
 impl Engine for Evm2 {
@@ -254,7 +278,15 @@ impl Engine for Evm2 {
     fn run(&mut self, transaction: usize, check: bool) -> Run {
         let t = &self.transactions[transaction];
         let database = Db::new(t.prestate.clone());
-        let mut evm = Evm::new(SPEC, t.block, ethereum_tx_registry(SPEC), database, Precompiles::base(SPEC));
+        let evm = match &mut self.evm {
+            Some(evm) => {
+                evm.set_database(database);
+                evm.set_block(t.block);
+                evm
+            }
+            none => none.insert(Evm::new(SPEC, t.block, ethereum_tx_registry(SPEC), database, Precompiles::base(SPEC))),
+        };
+        t.prestate.fill(evm.overlay_db_mut());
         if let Some(runner) = (self.new_runner)() {
             evm.set_shared_interpreter_runner(runner);
         }

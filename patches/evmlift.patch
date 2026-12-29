@@ -1,15 +1,49 @@
 diff --git a/crates/evmlift-bench/src/hybrid.rs b/crates/evmlift-bench/src/hybrid.rs
-index f9b99ce..0d1bc1e 100644
+index a067de9..41761d2 100644
 --- a/crates/evmlift-bench/src/hybrid.rs
 +++ b/crates/evmlift-bench/src/hybrid.rs
-@@ -69,13 +69,15 @@ pub struct Execution {
+@@ -11,11 +11,12 @@ use evmlift::host::{
+ use evmlift::{EvmMemory, Program};
+ use revm::bytecode::Bytecode;
+ use revm::context::result::{EVMError, ExecutionResult};
+-use revm::context::{Context, ContextTr, FrameStack, JournalTr};
++use revm::context::{Context, ContextSetters, ContextTr, FrameStack, JournalTr};
+ use revm::context_interface::CreateScheme;
+ use revm::context_interface::context::{ContextError, take_error};
+ use revm::context_interface::host::{Host as _, LoadError};
+ use revm::context_interface::journaled_state::AccountInfoLoad;
++use revm::database::CacheDB;
+ use revm::handler::evm::FrameInitResult;
+ use revm::handler::instructions::EthInstructions;
+ use revm::handler::{
+@@ -36,7 +37,7 @@ use revm::{MainBuilder, MainContext};
+ 
+ use crate::read::{NotCaptured, Prepared, Prestate};
+ 
+-type Ctx = MainnetContext<Prestate>;
++type Ctx = MainnetContext<CacheDB<Prestate>>;
+ type Error = ContextError<NotCaptured>;
+ 
+ /// By code hash.
+@@ -70,13 +71,43 @@ pub struct Execution {
      pub frames: Frames,
  }
  
 -pub fn run(transaction: &Prepared, programs: &Rc<Programs>) -> Result<Execution, String> {
-+pub fn build(transaction: &Prepared, programs: &Rc<Programs>) -> Hybrid {
++/// An EVM that is ready for the transaction: `previous`, if there is one, so that it has its buffers.
++pub fn build(previous: Option<Hybrid>, transaction: &Prepared, programs: &Rc<Programs>) -> Hybrid {
      let Prepared { tx, block, cfg, prestate, .. } = transaction;
-     let context = Context::mainnet().with_db(prestate.clone()).with_cfg(cfg.clone());
+-    let context = Context::mainnet().with_db(prestate.clone()).with_cfg(cfg.clone());
++    if let Some(mut hybrid) = previous {
++        let ctx = &mut hybrid.evm.ctx;
++        ctx.journaled_state.database = prestate.database();
++        ctx.cfg = cfg.clone();
++        ctx.set_block(block.clone());
++        ctx.set_tx(tx.clone());
++        hybrid.frames = Frames::default();
++        return hybrid;
++    }
++    let context = Context::mainnet().with_db(prestate.database()).with_cfg(cfg.clone());
      let evm = context.with_block(block.clone()).with_tx(tx.clone()).build_mainnet();
 -    let mut hybrid = Hybrid::new(evm, programs.clone());
 -    let result =
@@ -17,17 +51,123 @@ index f9b99ce..0d1bc1e 100644
 +    Hybrid::new(evm, programs.clone())
 +}
 +
++fn env(ctx: &Ctx) -> Env {
++    Env {
++        origin: ctx.caller().into(),
++        gas_price: ctx.effective_gas_price(),
++        coinbase: ctx.beneficiary().into(),
++        timestamp: ctx.timestamp(),
++        number: ctx.block_number(),
++        prevrandao: ctx.prevrandao().unwrap(),
++        gas_limit: ctx.gas_limit(),
++        chain_id: ctx.chain_id(),
++        base_fee: ctx.basefee(),
++        blob_base_fee: ctx.blob_gasprice(),
++    }
++}
++
 +pub fn transact(hybrid: &mut Hybrid) -> Result<Execution, String> {
++    if !hybrid.programs.is_empty() {
++        hybrid.env = Rc::new(env(&hybrid.evm.ctx));
++    }
 +    let result = MainnetHandler::<_, EVMError<NotCaptured>, _>::default().run(hybrid).map_err(|e| e.to_string())?;
      Ok(Execution { result, state: hybrid.evm.ctx.journal_mut().finalize(), frames: hybrid.frames })
  }
  
-@@ -441,7 +443,7 @@ mod tests {
-                 let artifact = Artifact::from_bytecode(code, &[], &[], &Options::default()).unwrap();
+@@ -94,23 +125,10 @@ pub struct Hybrid {
+ 
+ impl Hybrid {
+     fn new(evm: MainnetEvm<Ctx>, programs: Rc<Programs>) -> Hybrid {
+-        let ctx = &evm.ctx;
+-        let env = Env {
+-            origin: ctx.caller().into(),
+-            gas_price: ctx.effective_gas_price(),
+-            coinbase: ctx.beneficiary().into(),
+-            timestamp: ctx.timestamp(),
+-            number: ctx.block_number(),
+-            prevrandao: ctx.prevrandao().unwrap(),
+-            gas_limit: ctx.gas_limit(),
+-            chain_id: ctx.chain_id(),
+-            base_fee: ctx.basefee(),
+-            blob_base_fee: ctx.blob_gasprice(),
+-        };
+         Hybrid {
++            env: Rc::new(env(&evm.ctx)),
+             evm,
+             programs,
+-            env: Rc::new(env),
+             target_code: Default::default(),
+             depth: 0,
+             memory: SharedMemory::invalid(),
+@@ -461,7 +479,7 @@ mod tests {
+                 let artifact = Artifact::from_bytecode(code, &[], &[], &options).unwrap();
                  (keccak256(code), artifact.bind(code).unwrap())
              };
 -            run(&transaction, &Rc::new(compiled.iter().map(program).collect())).unwrap()
-+            transact(&mut build(&transaction, &Rc::new(compiled.iter().map(program).collect()))).unwrap()
++            transact(&mut build(None, &transaction, &Rc::new(compiled.iter().map(program).collect()))).unwrap()
          };
          let [first, second] = &codes;
          let revm = run_with(&[]);
+diff --git a/crates/evmlift-bench/src/read.rs b/crates/evmlift-bench/src/read.rs
+index 205f1d9..998fa3d 100644
+--- a/crates/evmlift-bench/src/read.rs
++++ b/crates/evmlift-bench/src/read.rs
+@@ -11,7 +11,8 @@ use revm::bytecode::Bytecode;
+ use revm::context::either::Either;
+ use revm::context::{BlockEnv, CfgEnv, TxEnv};
+ use revm::context_interface::block::BlobExcessGasAndPrice;
+-use revm::database_interface::{DBErrorMarker, Database};
++use revm::database::{CacheDB, DbAccount};
++use revm::database_interface::{DBErrorMarker, DatabaseRef};
+ use revm::primitives::hardfork::SpecId;
+ use revm::primitives::{Address, AddressMap, B256, B256Map, Bytes, U256, keccak256};
+ use revm::state::AccountInfo;
+@@ -160,23 +161,43 @@ impl std::fmt::Display for NotCaptured {
+ impl std::error::Error for NotCaptured {}
+ impl DBErrorMarker for NotCaptured {}
+ 
+-impl Database for Prestate {
++impl Prestate {
++    /// revm's in-memory database, with everything that the transaction reads.
++    pub fn database(&self) -> CacheDB<Prestate> {
++        let mut database = CacheDB::new(self.clone());
++        for (address, info) in self.accounts.iter() {
++            match info {
++                Some(info) => database.insert_account_info(*address, info.clone()),
++                None => drop(database.cache.accounts.insert(*address, DbAccount::new_not_existing())),
++            }
++        }
++        for (address, account) in &self.data.pre {
++            let slots = account.storage.iter().map(|(slot, value)| (*slot, *value));
++            database.cache.accounts.get_mut(address).unwrap().storage.extend(slots);
++        }
++        let hashes = self.data.block_hashes.iter().map(|(number, hash)| (U256::from(*number), *hash));
++        database.cache.block_hashes.extend(hashes);
++        database
++    }
++}
++
++impl DatabaseRef for Prestate {
+     type Error = NotCaptured;
+ 
+-    fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, NotCaptured> {
++    fn basic_ref(&self, address: Address) -> Result<Option<AccountInfo>, NotCaptured> {
+         self.accounts.get(&address).cloned().ok_or_else(|| NotCaptured(format!("account {address}")))
+     }
+ 
+-    fn code_by_hash(&mut self, hash: B256) -> Result<Bytecode, NotCaptured> {
++    fn code_by_hash_ref(&self, hash: B256) -> Result<Bytecode, NotCaptured> {
+         Err(NotCaptured(format!("code {hash}")))
+     }
+ 
+-    fn storage(&mut self, address: Address, slot: U256) -> Result<U256, NotCaptured> {
++    fn storage_ref(&self, address: Address, slot: U256) -> Result<U256, NotCaptured> {
+         let value = self.data.pre.get(&address).and_then(|account| account.storage.get(&slot));
+         value.copied().ok_or_else(|| NotCaptured(format!("slot {} of {address}", B256::from(slot))))
+     }
+ 
+-    fn block_hash(&mut self, number: u64) -> Result<B256, NotCaptured> {
++    fn block_hash_ref(&self, number: u64) -> Result<B256, NotCaptured> {
+         self.data.block_hashes.get(&number).copied().ok_or_else(|| NotCaptured(format!("hash of block {number}")))
+     }
+ }

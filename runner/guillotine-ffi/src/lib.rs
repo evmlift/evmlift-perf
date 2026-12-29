@@ -1,9 +1,8 @@
 //! evmlift behind a C interface: programs for a host whose functions are given as pointers.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use common::recipes;
 use evmlift::host::*;
 use evmlift::{EvmMemory, Program};
 use ruint::aliases::U256;
@@ -27,8 +26,8 @@ pub struct Slot {
 pub struct Target {
     access: Access,
     is_empty: u8,
-    /// 3: the account does not delegate its code.
-    delegate: Access,
+    has_delegate: u8,
+    delegate: Address,
 }
 #[repr(C)]
 pub struct Call {
@@ -115,8 +114,9 @@ impl Ended {
     }
 }
 
+/// Guillotine has no error for state that was not captured, so nothing needs to skip what is cold.
 impl Host for Foreign {
-    fn sload(&mut self, address: &Address, key: U256) -> Option<(U256, bool)> {
+    fn sload(&mut self, address: &Address, key: U256, _: bool) -> Option<(U256, bool)> {
         let mut value = U256::ZERO;
         Some((value, cold(cb!(sload(self.0, address, &key, &mut value)))?)).map(|(_, c)| (value, c))
     }
@@ -136,17 +136,17 @@ impl Host for Foreign {
     fn log(&mut self, address: &Address, topics: &[U256], data: &[u8]) {
         cb!(log(self.0, address, topics.as_ptr(), topics.len(), bytes(data)))
     }
-    fn balance(&mut self, account: &Address) -> Option<(U256, bool)> {
+    fn balance(&mut self, account: &Address, _: bool) -> Option<(U256, bool)> {
         let mut value = U256::ZERO;
         let is_cold = cold(cb!(balance(self.0, account, &mut value)))?;
         Some((value, is_cold))
     }
-    fn code_size(&mut self, account: &Address) -> Option<(u64, bool)> {
+    fn code_size(&mut self, account: &Address, _: bool) -> Option<(u64, bool)> {
         let mut code = bytes(&[]);
         let is_cold = cold(cb!(code(self.0, account, &mut code)))?;
         Some((code.len as u64, is_cold))
     }
-    fn code_hash(&mut self, account: &Address) -> Option<(U256, bool)> {
+    fn code_hash(&mut self, account: &Address, _: bool) -> Option<(U256, bool)> {
         let mut value = U256::ZERO;
         let is_cold = cold(cb!(code_hash(self.0, account, &mut value)))?;
         Some((value, is_cold))
@@ -170,11 +170,11 @@ impl Host for Foreign {
         cb!(blob_hash(self.0, &index, &mut value));
         value
     }
-    fn call_target(&mut self, code_address: &Address) -> Option<CallTarget> {
-        let mut t = Target { access: 2, is_empty: 0, delegate: 3 };
+    fn call_target(&mut self, code_address: &Address, _: bool) -> Option<CallTarget> {
+        let mut t = Target { access: 2, is_empty: 0, has_delegate: 0, delegate: [0; 20] };
         cb!(call_target(self.0, code_address, &mut t));
-        let delegate_is_cold = if t.delegate == 3 { None } else { Some(cold(t.delegate)?) };
-        Some(CallTarget { is_cold: cold(t.access)?, is_empty: t.is_empty == 1, delegate_is_cold })
+        let delegate = (t.has_delegate == 1).then_some(t.delegate);
+        Some(CallTarget { is_cold: cold(t.access)?, is_empty: t.is_empty == 1, delegate })
     }
     fn call(&mut self, r: &CallRequest) -> CallResult {
         let call = Call {
@@ -203,7 +203,7 @@ impl Host for Foreign {
         cb!(create(self.0, &request, &mut ended));
         (ended.result(), (ended.status == 1).then_some(ended.created))
     }
-    fn selfdestruct(&mut self, address: &Address, target: &Address) -> Option<Destroyed> {
+    fn selfdestruct(&mut self, address: &Address, target: &Address, _: bool) -> Option<Destroyed> {
         let mut gone = Gone { access: 2, had_value: 0, target_exists: 0 };
         cb!(selfdestruct(self.0, address, target, &mut gone));
         Some(Destroyed {
@@ -220,13 +220,12 @@ pub struct Code {
     bytes: Bytes,
 }
 
-/// Compiles the contracts of `codes` that a recipe in `dir` describes, and calls `found` with the program for each of
-/// these codes. Returns how many contracts it compiled.
+/// Compiles the contracts of `codes`, and calls `found` with the program for each code that evmlift accepts. Returns
+/// how many contracts it compiled.
 /// # Safety
 /// The pointers must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn evmlift_open(
-    dir: *const c_char,
     callbacks: *const Callbacks,
     codes: *const Code,
     count: usize,
@@ -236,8 +235,7 @@ pub unsafe extern "C" fn evmlift_open(
     unsafe { CB = CALLBACKS.get_or_init(|| *callbacks) };
     let codes = unsafe { std::slice::from_raw_parts(codes, count) };
     let codes: Vec<_> = codes.iter().map(|code| (code.hash, unsafe { slice(code.bytes) })).collect();
-    let dir = unsafe { CStr::from_ptr(dir) }.to_str().unwrap();
-    let (programs, compiled) = recipes::compile(dir.as_ref(), &codes);
+    let (programs, compiled) = common::compile(&codes);
     for (hash, program) in programs {
         unsafe { found(ctx, &hash, Box::into_raw(Box::new(program))) };
     }

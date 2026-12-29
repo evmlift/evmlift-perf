@@ -977,8 +977,6 @@ name = "common"
 version = "0.0.0"
 dependencies = [
  "evmlift",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -10,12 +10,14 @@ import argparse
 import json
 import os
 import platform
+import queue
 import random
 import re
 import statistics
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import report
@@ -34,9 +36,9 @@ RUNNERS = {
 
 
 class Process:
-    def __init__(self, engine):
+    def __init__(self, engine, core):
         runner, batch = RUNNERS[engine]
-        command = [f"{BIN}/{runner}", engine, f"{BIN}/{batch}", f"{BIN}/recipes"]
+        command = ["taskset", "-c", str(core), f"{BIN}/{runner}", engine, f"{BIN}/{batch}"]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.compiled = self.read("compiled ")
         self.read("ready")
@@ -121,16 +123,26 @@ def main():
         engines.insert(0, "revm")  # what the others are compared with
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
 
-    processes = {}
-    for engine in engines:
-        for copy in range(args.processes):
-            begin = time.time()
-            p = processes[engine, copy] = Process(engine)
-            print(
-                f"{engine} {copy}: {time.time() - begin:.0f} s to start and check, {p.start_seconds:.0f} s of CPU time, "
-                f"compiled {p.compiled}, match {p.checked}",
-                flush=True,
-            )
+    # Compiling is not measured, so all cores do it. evm2's JIT takes longest and goes first.
+    cores = queue.Queue()
+    for core in range(os.cpu_count()):
+        cores.put(core)
+
+    def start(key):
+        core, begin = cores.get(), time.time()
+        p = Process(key[0], core)
+        cores.put(core)
+        print(
+            f"{key[0]} {key[1]}: {time.time() - begin:.0f} s to start and check, {p.start_seconds:.0f} s of CPU time, "
+            f"compiled {p.compiled}, match {p.checked}",
+            flush=True,
+        )
+        return p
+
+    keys = [(engine, copy) for engine in engines for copy in range(args.processes)]
+    keys.sort(key=lambda key: key[0] != "evm2-jit")
+    with ThreadPoolExecutor(cores.qsize()) as pool:
+        processes = dict(zip(keys, pool.map(start, keys)))
     realtime = all([p.move_to(args.core) for p in processes.values()])
     if not realtime:
         print("Without root, other processes can disturb the measurement.")

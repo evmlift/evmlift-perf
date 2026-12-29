@@ -28,7 +28,7 @@ PROJECTS = {
     "revm": ("revm", "EVM in Rust, used by Reth and Foundry"),
     "guillotine": ("Guillotine", "EVM in Zig, with its own JIT"),
     "evm2": ("evm2", "EVM in Rust, with its own JIT, which uses LLVM"),
-    "evmlift": ("evmlift", "JIT compiler for Solidity contracts, to be used in an EVM"),
+    "evmlift": ("evmlift", "JIT compiler for deployed contracts, to be used in an EVM"),
 }
 
 
@@ -219,21 +219,21 @@ def html(path, input, results):
     notes = LIFT_NOTE if any(kind(name) == "lift" for name in results) else ""
     first, last = (date.fromisoformat(day).strftime("%B %Y") for day in corpus["days"])
     notes += f"""<p id="note-2"><sup>2</sup> <b>Fastest</b> is the engine with the least time to execute all {count:,} transactions, one after
-the other. Compiling and reading the transactions do not count.</p>
+the other. Compiling and reading the transactions do not count. When the clock starts, every engine has the state in its
+own in-memory database, and an EVM that it has used before.</p>
 <p><b>Test environment.</b> {escape(conditions(input))}.</p>
 <p><b>Reproduce.</b> <a href="{path}.json">{path}.json</a> has the input and the results of this report. The input includes the
 commit of <a href="{tree(input['tooling'])}">evmlift-perf</a> that measures it again.</p>
 <p id="note-3"><sup>3</sup> <b>Transactions:</b> the batch <a href="{tree(corpus, '/' + corpus['transactions'])}">{corpus['transactions'].split('/')[-1]}</a>
 of evmlift's transaction corpus, from blocks {corpus['blocks'][0]:,} to {corpus['blocks'][1]:,} ({first} to {last}). Status, gas, logs and
 all changes of the state are compared with the chain.</p>
-<p><b>This is not an average of mainnet.</b> The batch is spread evenly over contracts that evmlift can compile, and every
-transaction in it calls at least one of them.</p>"""
+<p><b>This is not an average of mainnet.</b> The batch is spread evenly over contracts whose source code was at
+hand when it was made, and every transaction in it calls at least one of them.</p>"""
     not_all = ""
     if lift and coverage:
         not_all = mark(4)
-        notes += f"""<p id="note-4"><sup>4</sup> <b>Not on all of them,</b> and one reason is that not every contract is compiled. evmlift
-needs the Solidity source code, and here it has that for contracts that get {coverage:.0%} of the calls. The interpreter runs
-the other calls. The JITs need only the bytecode, so they compile nearly every contract.</p>"""
+        notes += f"""<p id="note-4"><sup>4</sup> <b>Not on all of them.</b> evmlift compiles from the deployed bytecode, and refuses what
+it cannot translate exactly. Here, {coverage:.1%} of the calls run in its native code, and the interpreter runs the others.</p>"""
     links = {PROJECTS[key][0]: f'<a href="{p["url"]}">{PROJECTS[key][0]}</a>' for key, p in measured_projects(input).items()}
     headline = re.sub("|".join(links), lambda match: links[match[0]], NAMES[best])
     header, rows = table(input, results)

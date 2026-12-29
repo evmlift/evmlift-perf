@@ -22,7 +22,7 @@ const Bytes = extern struct {
     }
 };
 const Slot = extern struct { original: Word, previous: Word };
-const Target = extern struct { access: Access, is_empty: u8, delegate: Access };
+const Target = extern struct { access: Access, is_empty: u8, has_delegate: u8 = 0, delegate: Address20 = undefined };
 const Call = extern struct { kind: u8, is_static: u8, gas: u64, code_address: *const Address20, address: *const Address20, caller: *const Address20, value: *const Word, input: Bytes };
 const Create = extern struct { gas: u64, caller: *const Address20, value: *const Word, init_code: Bytes, salt: ?*const Word };
 const Ended = extern struct { status: u8, gas_left: u64, output: Bytes, created: [20]u8 };
@@ -34,7 +34,7 @@ pub const Output = extern struct { outcome: u8, gas_left: u64, output: Bytes, ca
 pub const Program = opaque {};
 pub const Code = extern struct { hash: [32]u8, bytes: Bytes };
 
-extern fn evmlift_open(dir: [*:0]const u8, callbacks: *const anyopaque, codes: [*]const Code, count: usize, ctx: ?*anyopaque, found: *const fn (?*anyopaque, *const [32]u8, *const Program) callconv(.c) void) usize;
+extern fn evmlift_open(callbacks: *const anyopaque, codes: [*]const Code, count: usize, ctx: ?*anyopaque, found: *const fn (?*anyopaque, *const [32]u8, *const Program) callconv(.c) void) usize;
 extern fn evmlift_run(program: *const Program, vm: *anyopaque, input: *const Input, out: *Output) void;
 extern fn evmlift_free(out: *const Output) void;
 
@@ -87,9 +87,9 @@ pub fn Host(comptime E: type) type {
             selfdestruct: *const anyopaque,
         }{ .sload = &sload, .sstore = &sstore, .tload = &tload, .tstore = &tstore, .log = &log, .balance = &balance, .code = &code, .code_hash = &codeHash, .block_hash = &blockHash, .blob_hash = &blobHash, .call_target = &callTarget, .call = &call, .create = &create, .selfdestruct = &selfdestruct };
 
-        /// Compiles the contracts that recipes in `dir` describe, and returns how many these are.
-        pub fn open(dir: [*:0]const u8, codes: []const Code) usize {
-            return evmlift_open(dir, &callbacks, codes.ptr, codes.len, null, &add);
+        /// Compiles contracts, and returns how many evmlift accepted.
+        pub fn open(codes: []const Code) usize {
+            return evmlift_open(&callbacks, codes.ptr, codes.len, null, &add);
         }
         fn add(_: ?*anyopaque, hash: *const [32]u8, program: *const Program) callconv(.c) void {
             programs.put(std.heap.c_allocator, hash.*, program) catch @panic("memory");
@@ -285,27 +285,37 @@ pub fn Host(comptime E: type) type {
         /// What `callTarget` found, for the `call` that follows.
         const Found = union(enum) { code: struct { hash: [32]u8, bytes: []const u8 }, precompile, empty, other };
         var found: Found = .other;
+        /// Of the last account that `callTarget` found. It is looked up next, unless the gas does not suffice.
+        var delegate_next: ?Address20 = null;
 
         fn callTarget(p: *anyopaque, a: *const Address20, out: *Target) callconv(.c) void {
             const vm = vmOf(p);
             const address: Address = .{ .bytes = a.* };
+            const is_delegate = if (delegate_next) |next| std.mem.eql(u8, &next, a) else false;
+            delegate_next = null;
+            // `call` gets the address of the account that delegates, which `inner_call` handles.
+            defer if (is_delegate) {
+                found = .other;
+            };
             const precompile = E.isBuiltinPrecompileActive(address);
             if (!precompile) if (vm.database.cachedCode(a.*)) |hit| {
                 found = .{ .code = .{ .hash = hit.hash, .bytes = hit.bytes } };
                 const cost = vm.accessNonPrecompileAddress(address) catch return;
-                out.* = .{ .access = @intFromBool(cost == cold_account), .is_empty = 0, .delegate = 3 };
+                out.* = .{ .access = @intFromBool(cost == cold_account), .is_empty = 0 };
                 return;
             };
             const r = access(vm, a);
             const account = (vm.database.get_account(a.*) catch return) orelse {
                 found = if (precompile) .precompile else .empty;
-                out.* = .{ .access = r, .is_empty = 1, .delegate = 3 };
+                out.* = .{ .access = r, .is_empty = 1 };
                 return;
             };
-            out.* = .{ .access = r, .is_empty = @intFromBool(account.is_empty()), .delegate = 3 };
+            out.* = .{ .access = r, .is_empty = @intFromBool(account.is_empty()) };
             if (account.get_effective_code_address()) |delegate| {
                 found = .other;
-                out.delegate = access(vm, &delegate.bytes);
+                out.has_delegate = 1;
+                out.delegate = delegate.bytes;
+                delegate_next = delegate.bytes;
                 return;
             }
             found = if (precompile) .precompile else if (!account.has_code()) .empty else .other;

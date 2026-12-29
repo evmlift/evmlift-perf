@@ -74,8 +74,8 @@ processes.
 
 ## How evmlift is connected
 
-- **revm:** the hybrid mode of evmlift's own benchmark, [`hybrid.rs`][hybrid]. `patches/evmlift.patch` only separates
-  creating the EVM from executing the transaction.
+- **revm:** the hybrid mode of evmlift's own benchmark, [`hybrid.rs`][hybrid]. `patches/evmlift.patch` does before the
+  clock starts what is not the transaction: it fills revm's in-memory database and prepares the EVM.
 - **evm2:** [`runner/evm2/src/native.rs`](runner/evm2/src/native.rs) implements evm2's `InterpreterRunner`, which evm2
   offers every call before it interprets it. evm2 itself is unchanged.
 - **Guillotine:** [`runner/guillotine/evmlift_host.zig`](runner/guillotine/evmlift_host.zig), which reaches evmlift
@@ -87,4 +87,4 @@ processes.
 [evm2]: https://github.com/alloy-rs/evm2/tree/6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69
 [evmlift]: https://github.com/evmlift/evmlift/tree/f5384cc5fec745f160cfcb48ccb357054d19f302
 [batch]: https://github.com/evmlift/evmlift/tree/f5384cc5fec745f160cfcb48ccb357054d19f302/corpus/transactions/2026-12
-[hybrid]: https://github.com/evmlift/evmlift/blob/f5384cc/crates/evmlift-bench/src/hybrid.rs
+[hybrid]: https://github.com/evmlift/evmlift/blob/8a79766/crates/evmlift-bench/src/hybrid.rs

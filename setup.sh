@@ -40,9 +40,8 @@ rustup toolchain install 1.100.1 --profile minimal --no-self-update
 cp engines/guillotine/zig-out/bin/guillotine-bench-blocks bin/runner-guillotine
 
 batch=corpus/transactions/2026-12
-rm -rf bin/transactions bin/recipes
+rm -rf bin/transactions
 cp -r engines/evmlift/$batch bin/transactions
-cp -r engines/evmlift/corpus/recipes bin/
 bin/runner-revm export bin/transactions bin/batch.bin
 
 # What the binaries and the transactions are, for the report.
@@ -68,15 +67,19 @@ with open(os.path.dirname(revm["manifest_path"]) + "/.cargo_vcs_info.json") as f
     commit = json.load(file)["git"]["sha1"]
 projects = {"revm": {"version": revm["version"], "url": revm["repository"], "commit": commit, "patched": False}}
 
-# The others name their version in a manifest. There are no tags, because the submodules are fetched without history.
+# The others name the version of their last release in a manifest.
 manifests = {"guillotine": "build.zig.zon", "evm2": "Cargo.toml", "evmlift": "crates/evmlift/Cargo.toml"}
 for name, manifest in manifests.items():
     with open(f"engines/{name}/{manifest}") as file:
         version = re.search(r'^ *\.?version = "(.*)"', file.read(), re.MULTILINE)[1]
+    url = output("git", "config", "-f", ".gitmodules", f"submodule.engines/{name}.url")
+    commit = output("git", "rev-parse", "HEAD", dir=f"engines/{name}")
+    if commit not in output("git", "ls-remote", "--tags", url):
+        version = f"after {version}"
     projects[name] = {
         "version": version,
-        "url": output("git", "config", "-f", ".gitmodules", f"submodule.engines/{name}.url"),
-        "commit": output("git", "rev-parse", "HEAD", dir=f"engines/{name}"),
+        "url": url,
+        "commit": commit,
         "patched": os.path.exists(f"patches/{name}.patch"),
     }
 
@@ -90,7 +93,6 @@ corpus = {
     "url": projects["evmlift"]["url"],
     "commit": projects["evmlift"]["commit"],
     "transactions": sys.argv[1],
-    "recipes": "corpus/recipes",
     "count": len(blocks),
     "blocks": [min(numbers), max(numbers)],
     "days": [min(days), max(days)],

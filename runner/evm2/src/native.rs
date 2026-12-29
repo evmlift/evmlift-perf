@@ -4,13 +4,12 @@
 //! go back to evm2, which does for them what it does for those of its interpreter.
 
 use std::cell::Cell;
-use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
 use alloy_primitives::map::B256Map;
 use alloy_primitives::{Address, B256, Bytes, U256};
-use common::{Calls, recipes};
+use common::Calls;
 use evm2::bytecode::Bytecode;
 use evm2::constants::BLOCK_HASH_HISTORY;
 use evm2::interpreter::{
@@ -30,8 +29,8 @@ thread_local! {
 
 type Programs = B256Map<Program<Native>>;
 
-pub fn compile(dir: &Path, codes: &[([u8; 32], &[u8])]) -> (Arc<Programs>, usize) {
-    let (programs, compiled) = recipes::compile(dir, codes);
+pub fn compile(codes: &[([u8; 32], &[u8])]) -> (Arc<Programs>, usize) {
+    let (programs, compiled) = common::compile(codes);
     (Arc::new(programs.into_iter().map(|(hash, program)| (hash.into(), program)).collect()), compiled)
 }
 
@@ -119,8 +118,8 @@ fn store(frame: &mut Interpreter<'_, '_, BaseEvmTypes>, data: &[u8]) {
 pub struct Native {
     evm: NonNull<Evm<'static, BaseEvmTypes>>,
     frame: NonNull<Interpreter<'static, 'static, BaseEvmTypes>>,
-    /// Found by `call_target` for the `call` that follows: the account, whose code it runs, and that code.
-    target: Option<(Address, Address, Bytecode)>,
+    /// Found by `call_target` for the `call` that follows: whose code it runs, and that code.
+    target: Option<(Address, Bytecode)>,
 }
 
 impl Native {
@@ -137,6 +136,14 @@ impl Native {
     /// Native code cannot pass an error on, so the frame keeps it until that code has ended.
     fn answer<T>(&mut self, result: Result<T, impl Into<HostError>>) -> Option<T> {
         result.map_err(|error| self.frame().fail(error)).ok()
+    }
+
+    /// As `answer`, but `skipped` if evm2 did not read what is cold.
+    fn unless_skipped<T>(&mut self, result: Result<T, HostError>, skipped: T) -> Option<T> {
+        match result {
+            Err(HostError::Halt(InstrStop::OutOfGas)) => Some(skipped),
+            result => self.answer(result),
+        }
     }
 
     fn execute(&mut self, mut message: Message) -> (CallResult, Option<host::Address>) {
@@ -157,9 +164,9 @@ impl Native {
 }
 
 impl Host for Native {
-    fn sload(&mut self, address: &host::Address, key: U256) -> Option<(U256, bool)> {
-        let slot = self.evm().sload(address.into(), &key, false);
-        self.answer(slot).map(|slot| (slot.value, slot.is_cold))
+    fn sload(&mut self, address: &host::Address, key: U256, skip_cold: bool) -> Option<(U256, bool)> {
+        let slot = self.evm().sload(address.into(), &key, skip_cold);
+        self.unless_skipped(slot.map(|slot| (slot.value, slot.is_cold)), (U256::ZERO, true))
     }
 
     fn sstore(&mut self, address: &host::Address, key: U256, value: U256) -> Option<Stored> {
@@ -181,20 +188,21 @@ impl Host for Native {
         evm2::interpreter::Host::log(self.evm(), address.into(), topics.into(), data.into())
     }
 
-    fn balance(&mut self, account: &host::Address) -> Option<(U256, bool)> {
-        let account = self.evm().load_account(account.into(), false, false);
-        self.answer(account).map(|account| (account.balance, account.is_cold))
+    fn balance(&mut self, account: &host::Address, skip_cold: bool) -> Option<(U256, bool)> {
+        let account = self.evm().load_account(account.into(), false, skip_cold);
+        self.unless_skipped(account.map(|account| (account.balance, account.is_cold)), (U256::ZERO, true))
     }
 
-    fn code_size(&mut self, account: &host::Address) -> Option<(u64, bool)> {
-        let account = self.evm().load_account(account.into(), true, false);
-        self.answer(account).map(|account| (account.code.len() as u64, account.is_cold))
+    fn code_size(&mut self, account: &host::Address, skip_cold: bool) -> Option<(u64, bool)> {
+        let account = self.evm().load_account(account.into(), true, skip_cold);
+        self.unless_skipped(account.map(|account| (account.code.len() as u64, account.is_cold)), (0, true))
     }
 
-    fn code_hash(&mut self, account: &host::Address) -> Option<(U256, bool)> {
-        let account = self.evm().load_account(account.into(), false, false);
-        let account = self.answer(account)?;
-        Some((if account.is_empty { U256::ZERO } else { account.code_hash.into() }, account.is_cold))
+    fn code_hash(&mut self, account: &host::Address, skip_cold: bool) -> Option<(U256, bool)> {
+        let account = self.evm().load_account(account.into(), false, skip_cold);
+        let hash = account
+            .map(|account| (if account.is_empty { U256::ZERO } else { account.code_hash.into() }, account.is_cold));
+        self.unless_skipped(hash, (U256::ZERO, true))
     }
 
     fn code_copy(&mut self, account: &host::Address, offset: u64, to: &mut [u8]) -> Option<()> {
@@ -220,29 +228,18 @@ impl Host for Native {
         self.evm().tx_env().blob_hashes.get(index.saturating_to::<usize>()).copied().unwrap_or_default()
     }
 
-    fn call_target(&mut self, code_address: &host::Address) -> Option<CallTarget> {
-        let account = self.evm().load_account(code_address.into(), true, false);
-        let account = self.answer(account)?;
-        let mut target = CallTarget {
-            is_cold: account.is_cold,
-            is_empty: account.is_empty_for_new_account_gas,
-            delegate_is_cold: None,
-        };
-        let address = Address::from(code_address);
-        self.target = Some(match account.code.eip7702_address() {
-            Some(delegate) => {
-                let account = self.evm().load_account(&delegate, true, false);
-                let account = self.answer(account)?;
-                target.delegate_is_cold = Some(account.is_cold);
-                (address, delegate, account.code)
-            }
-            None => (address, address, account.code),
+    fn call_target(&mut self, code_address: &host::Address, skip_cold: bool) -> Option<CallTarget> {
+        let account = self.evm().load_account(code_address.into(), true, skip_cold);
+        let target = account.map(|account| {
+            let delegate = account.code.eip7702_address().map(Into::into);
+            self.target = Some((code_address.into(), account.code));
+            CallTarget { is_cold: account.is_cold, is_empty: account.is_empty_for_new_account_gas, delegate }
         });
-        Some(target)
+        self.unless_skipped(target, CallTarget { is_cold: true, is_empty: false, delegate: None })
     }
 
     fn call(&mut self, request: &CallRequest) -> CallResult {
-        let (call_target, code_address, code) = self.target.take().expect("`call_target` comes first");
+        let (code_address, code) = self.target.take().expect("`call_target` comes first");
         let frame = self.frame();
         store(frame, request.input);
         let message = Message::<BaseEvmTypes> {
@@ -255,7 +252,7 @@ impl Host for Native {
             depth: frame.message().depth + 1,
             gas_limit: request.gas,
             destination: request.address.into(),
-            call_target,
+            call_target: request.code_address.into(),
             caller: request.caller.into(),
             input: frame.call_input(0, request.input.len()),
             value: request.value,
@@ -294,9 +291,13 @@ impl Host for Native {
         })
     }
 
-    fn selfdestruct(&mut self, address: &host::Address, target: &host::Address) -> Option<Destroyed> {
-        let d = self.evm().selfdestruct(address.into(), target.into(), false);
-        let d = self.answer(d)?;
-        Some(Destroyed { is_cold: d.is_cold, had_value: d.had_value, target_exists: !d.target_is_empty })
+    fn selfdestruct(&mut self, address: &host::Address, target: &host::Address, skip_cold: bool) -> Option<Destroyed> {
+        let destroyed = self.evm().selfdestruct(address.into(), target.into(), skip_cold);
+        let destroyed = destroyed.map(|d| Destroyed {
+            is_cold: d.is_cold,
+            had_value: d.had_value,
+            target_exists: !d.target_is_empty,
+        });
+        self.unless_skipped(destroyed, Destroyed { is_cold: true, had_value: false, target_exists: false })
     }
 }

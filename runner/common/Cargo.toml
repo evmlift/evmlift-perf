@@ -7,5 +7,3 @@ publish = false
 
 [dependencies]
 evmlift = { path = "../../engines/evmlift/crates/evmlift" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
