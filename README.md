@@ -47,7 +47,8 @@ core reserved for them. All engines match the chain on all 2,000 transactions.
 
 evmlift is only a compiler and has no interpreter, so it cannot run alone. When a contract is called that evmlift has
 compiled, its native code runs. All other contracts run in the engine's own interpreter. The engine also does everything
-around them: transactions, state, precompiled contracts and the calls from one contract to another.
+around them: transactions, state, precompiled contracts and the calls from one contract to another. The exception is
+`ecrecover`: with evmlift, an engine uses evmlift's, without it, its own.
 
 ## Coverage
 
@@ -78,13 +79,14 @@ processes.
 
 ## How evmlift is connected
 
-- **revm:** the hybrid mode of evmlift's own benchmark, [`hybrid.rs`][hybrid]. `patches/evmlift.patch` does before the
-  clock starts what is not the transaction: it fills revm's in-memory database and prepares the EVM.
+- **revm:** the hybrid mode of evmlift's own benchmark, [`hybrid.rs`][hybrid], which also puts evmlift's `ecrecover` in
+  place of revm's. `patches/evmlift.patch` does before the clock starts what is not the transaction: it fills revm's
+  in-memory database and prepares the EVM.
 - **evm2:** [`runner/evm2/src/native.rs`](runner/evm2/src/native.rs) implements evm2's `InterpreterRunner`, which evm2
-  offers every call before it interprets it. evm2 itself is unchanged.
+  offers every call before it interprets it, and its `Crypto`, for `ecrecover`. evm2 itself is unchanged.
 - **Guillotine:** [`runner/guillotine/evmlift_host.zig`](runner/guillotine/evmlift_host.zig), which reaches evmlift
   through the C interface in [`runner/guillotine-ffi`](runner/guillotine-ffi/src/lib.rs). `patches/guillotine.patch` adds
-  the places where Guillotine looks for a compiled contract.
+  the places where Guillotine looks for a compiled contract, and where it runs `ecrecover`.
 
 [revm]: https://github.com/bluealloy/revm/tree/fbb0028e10fac9ba97316463478bce1284fc0edd
 [guillotine]: https://github.com/evmts/guillotine/tree/a6b1e0cc236735cf88be89c5827d227e7a1d86b4

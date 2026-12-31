@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use evmlift::host::*;
-use evmlift::{EvmMemory, Program};
+use evmlift::{EvmMemory, Program, ecrecover};
 use ruint::aliases::U256;
 
 type Vm = *mut c_void;
@@ -116,6 +116,9 @@ impl Ended {
 
 /// Guillotine has no error for state that was not captured, so nothing needs to skip what is cold.
 impl Host for Foreign {
+    /// The foreign host remembers what it found.
+    type Callee = ();
+
     fn sload(&mut self, address: &Address, key: U256, _: bool) -> Option<(U256, bool)> {
         let mut value = U256::ZERO;
         Some((value, cold(cb!(sload(self.0, address, &key, &mut value)))?)).map(|(_, c)| (value, c))
@@ -170,13 +173,13 @@ impl Host for Foreign {
         cb!(blob_hash(self.0, &index, &mut value));
         value
     }
-    fn call_target(&mut self, code_address: &Address, _: bool) -> Option<CallTarget> {
+    fn call_target(&mut self, code_address: &Address, _: bool) -> Option<(CallTarget, ())> {
         let mut t = Target { access: 2, is_empty: 0, has_delegate: 0, delegate: [0; 20] };
         cb!(call_target(self.0, code_address, &mut t));
         let delegate = (t.has_delegate == 1).then_some(t.delegate);
-        Some(CallTarget { is_cold: cold(t.access)?, is_empty: t.is_empty == 1, delegate })
+        Some((CallTarget { is_cold: cold(t.access)?, is_empty: t.is_empty == 1, delegate }, ()))
     }
-    fn call(&mut self, r: &CallRequest) -> CallResult {
+    fn call(&mut self, r: &CallRequest, _: ()) -> CallResult {
         let call = Call {
             kind: match r.kind {
                 CallKind::Call => 0,
@@ -286,7 +289,13 @@ pub unsafe extern "C" fn evmlift_run(program: *const Program<Foreign>, vm: Vm, i
     let result = MEMORY.with(|memory| program.call(&mut Foreign(vm), memory, &frame));
     let output = std::mem::ManuallyDrop::new(result.output);
     let written = Output {
-        outcome: result.outcome as u8,
+        outcome: match result.outcome {
+            Outcome::Success => 0,
+            Outcome::Revert => 1,
+            Outcome::OutOfGas | Outcome::Halt => 2,
+            Outcome::OutOfMemory => 3,
+            Outcome::InternalError => 4,
+        },
         gas_left: result.gas_left,
         output: bytes(&output),
         capacity: output.capacity(),
@@ -300,4 +309,21 @@ pub unsafe extern "C" fn evmlift_run(program: *const Program<Foreign>, vm: Vm, i
 pub unsafe extern "C" fn evmlift_free(out: *const Output) {
     let out = unsafe { &*out };
     drop(unsafe { Vec::from_raw_parts(out.output.ptr as *mut u8, out.output.len, out.capacity) });
+}
+
+/// Writes the address and returns true if the signature is valid.
+/// # Safety
+/// The pointers must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evmlift_ecrecover(
+    hash: *const [u8; 32],
+    signature: *const [u8; 64],
+    y_is_odd: bool,
+    address: *mut Address,
+) -> bool {
+    let signer = unsafe { ecrecover::recover(&*hash, &*signature, y_is_odd) };
+    if let Some(signer) = signer {
+        unsafe { address.write(signer) };
+    }
+    signer.is_some()
 }

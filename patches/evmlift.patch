@@ -1,9 +1,9 @@
 diff --git a/crates/evmlift-bench/src/hybrid.rs b/crates/evmlift-bench/src/hybrid.rs
-index a067de9..41761d2 100644
+index d9c7b1b..2984551 100644
 --- a/crates/evmlift-bench/src/hybrid.rs
 +++ b/crates/evmlift-bench/src/hybrid.rs
-@@ -11,11 +11,12 @@ use evmlift::host::{
- use evmlift::{EvmMemory, Program};
+@@ -13,11 +13,12 @@ use evmlift::host::{
+ use evmlift::{EvmMemory, Program, ecrecover};
  use revm::bytecode::Bytecode;
  use revm::context::result::{EVMError, ExecutionResult};
 -use revm::context::{Context, ContextTr, FrameStack, JournalTr};
@@ -16,7 +16,7 @@ index a067de9..41761d2 100644
  use revm::handler::evm::FrameInitResult;
  use revm::handler::instructions::EthInstructions;
  use revm::handler::{
-@@ -36,7 +37,7 @@ use revm::{MainBuilder, MainContext};
+@@ -43,7 +44,7 @@ use revm::{MainBuilder, MainContext};
  
  use crate::read::{NotCaptured, Prepared, Prestate};
  
@@ -25,7 +25,7 @@ index a067de9..41761d2 100644
  type Error = ContextError<NotCaptured>;
  
  /// By code hash.
-@@ -70,13 +71,43 @@ pub struct Execution {
+@@ -101,13 +102,43 @@ pub struct Execution {
      pub frames: Frames,
  }
  
@@ -74,10 +74,10 @@ index a067de9..41761d2 100644
      Ok(Execution { result, state: hybrid.evm.ctx.journal_mut().finalize(), frames: hybrid.frames })
  }
  
-@@ -94,23 +125,10 @@ pub struct Hybrid {
- 
- impl Hybrid {
-     fn new(evm: MainnetEvm<Ctx>, programs: Rc<Programs>) -> Hybrid {
+@@ -128,23 +159,10 @@ impl Hybrid {
+             assert_eq!(evm.precompiles.spec, SpecId::OSAKA);
+             evm.precompiles.precompiles = &PRECOMPILES;
+         }
 -        let ctx = &evm.ctx;
 -        let env = Env {
 -            origin: ctx.caller().into(),
@@ -96,10 +96,10 @@ index a067de9..41761d2 100644
              evm,
              programs,
 -            env: Rc::new(env),
-             target_code: Default::default(),
              depth: 0,
              memory: SharedMemory::invalid(),
-@@ -461,7 +479,7 @@ mod tests {
+             frames: Frames::default(),
+@@ -499,7 +517,7 @@ mod tests {
                  let artifact = Artifact::from_bytecode(code, &[], &[], &options).unwrap();
                  (keccak256(code), artifact.bind(code).unwrap())
              };

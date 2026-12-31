@@ -37,6 +37,7 @@ pub const Code = extern struct { hash: [32]u8, bytes: Bytes };
 extern fn evmlift_open(callbacks: *const anyopaque, codes: [*]const Code, count: usize, ctx: ?*anyopaque, found: *const fn (?*anyopaque, *const [32]u8, *const Program) callconv(.c) void) usize;
 extern fn evmlift_run(program: *const Program, vm: *anyopaque, input: *const Input, out: *Output) void;
 extern fn evmlift_free(out: *const Output) void;
+extern fn evmlift_ecrecover(hash: *const [32]u8, signature: *const [64]u8, y_is_odd: bool, address: *[20]u8) bool;
 
 const Hashes = struct {
     pub fn hash(_: Hashes, k: [32]u8) u64 {
@@ -61,6 +62,17 @@ fn int(w: *const Word) u256 {
 
 pub inline fn find(hash: [32]u8) ?*const Program {
     return programs.get(hash);
+}
+
+/// In place of the `executeInto` of Guillotine's `ecrecover`.
+pub fn ecrecover(input: []const u8, out: *[32]u8) []const u8 {
+    var padded: [128]u8 = @splat(0);
+    const len = @min(input.len, 128);
+    @memcpy(padded[0..len], input[0..len]);
+    const v = std.mem.readInt(u256, padded[32..64], .big);
+    if (v != 27 and v != 28) return &.{};
+    out.* = @splat(0);
+    return if (evmlift_ecrecover(padded[0..32], padded[64..128], v == 28, out[12..32])) out else &.{};
 }
 
 pub fn Host(comptime E: type) type {

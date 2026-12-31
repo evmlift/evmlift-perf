@@ -240,6 +240,9 @@ fn main() {
     common::on_large_stack(|| {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let [name, batch] = &args[..] else { panic!("usage: runner-evm2 ENGINE BATCH") };
+        if name == "evm2+evmlift" {
+            native::install_ecrecover();
+        }
         let (transactions, codes) = read(Path::new(batch));
         let (new_runner, compiled): (NewRunner, usize) = match &name[..] {
             "evm2" => (Box::new(|| None), 0),

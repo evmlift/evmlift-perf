@@ -271,7 +271,8 @@ it cannot translate exactly. Here, {coverage:.1%} of the calls run in its native
 
 LIFT_NOTE = """<p id="note-1"><sup>1</sup> <b>+ evmlift:</b> <a href="https://github.com/evmlift/evmlift">evmlift</a> is only a
 compiler. It takes the place of an EVM's JIT and has no interpreter, so it cannot run alone: “Guillotine + evmlift” is
-Guillotine with evmlift instead of its own JIT.</p>
+Guillotine with evmlift instead of its own JIT. It also uses evmlift's <code>ecrecover</code>. An engine without evmlift
+uses its own.</p>
 """
 
 

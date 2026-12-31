@@ -89,7 +89,7 @@ index 5acaf0b9..8ed180b9 100644
                  try executeOneTx(allocator, db, vm, eips, bundle.chain_id, &blk, &tx, &.{});
  
 diff --git a/src/evm.zig b/src/evm.zig
-index 99b6ab20..5eba98f9 100644
+index 99b6ab20..2e02ccee 100644
 --- a/src/evm.zig
 +++ b/src/evm.zig
 @@ -331,6 +331,8 @@ pub fn Evm(config: EvmConfig) type {
@@ -187,6 +187,30 @@ index 99b6ab20..5eba98f9 100644
                  if (comptime config.enable_jit) {
                      if (jit_prog) |prog| {
                          const status = jit_bridge_opt.?.executePinned(prog, &frame, code_bytes);
+@@ -6905,7 +6947,10 @@ pub fn Evm(config: EvmConfig) type {
+             if (address.equals(precompiles.ECRECOVER_ADDRESS)) {
+                 if (gas < precompiles.ecrecover.GAS) return CallResult.failed(0);
+                 const buf = self.simulation_return orelse &self.inline_return;
+-                const out = precompiles.ecrecover.executeInto(input, buf[0..32]);
++                const out = if (comptime config.enable_evmlift)
++                    evmlift_host.ecrecover(input, buf[0..32])
++                else
++                    precompiles.ecrecover.executeInto(input, buf[0..32]);
+                 return CallResult{
+                     .success = true,
+                     .gas_left = gas - precompiles.ecrecover.GAS,
+@@ -7702,7 +7747,10 @@ pub fn Evm(config: EvmConfig) type {
+                             return .{ .success = false, .gas_left = 0 };
+                         }
+                         const buf = self.simulation_return orelse &self.inline_return;
+-                        const out = precompiles.ecrecover.executeInto(input, buf[0..32]);
++                        const out = if (comptime config.enable_evmlift)
++                            evmlift_host.ecrecover(input, buf[0..32])
++                        else
++                            precompiles.ecrecover.executeInto(input, buf[0..32]);
+                         self.return_data = out;
+                         const copy_len = @min(out.len, out_buf.len);
+                         if (copy_len > 0) @memcpy(out_buf[0..copy_len], out[0..copy_len]);
 diff --git a/src/evm_config.zig b/src/evm_config.zig
 index 52f81a50..fbfa4115 100644
 --- a/src/evm_config.zig

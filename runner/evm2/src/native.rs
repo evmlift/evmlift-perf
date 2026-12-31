@@ -1,7 +1,8 @@
 //! evmlift in evm2: contracts that have a [`Program`] run natively, in place of evm2's interpreter.
 //!
 //! evm2 offers every call and creation to its `InterpreterRunner` before it interprets it. Nested calls of native code
-//! go back to evm2, which does for them what it does for those of its interpreter.
+//! go back to evm2, which does for them what it does for those of its interpreter. evmlift also recovers signatures for
+//! evm2.
 
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -15,11 +16,11 @@ use evm2::constants::BLOCK_HASH_HISTORY;
 use evm2::interpreter::{
     Host as _, InstrStop, Interpreter, Message, MessageKind, MessageResult, derive_create_destination,
 };
-use evm2::{BaseEvmTypes, Evm, ExecutionError, HostError, InterpreterRunner};
+use evm2::{BaseEvmTypes, Crypto, Evm, ExecutionError, HostError, InterpreterRunner, PrecompileHalt, install_crypto};
 use evmlift::host::{
     self, CallKind, CallRequest, CallResult, CallTarget, CreateRequest, Destroyed, Env, Frame, Host, Outcome, Stored,
 };
-use evmlift::{EvmMemory, Program};
+use evmlift::{EvmMemory, Program, ecrecover};
 
 thread_local! {
     /// As much as evmlift-bench provides for revm.
@@ -28,6 +29,21 @@ thread_local! {
 }
 
 type Programs = B256Map<Program<Native>>;
+
+#[derive(Debug)]
+struct Recovery;
+
+impl Crypto for Recovery {
+    fn secp256k1_ecrecover(&self, sig: &[u8; 64], recid: u8, msg: &[u8; 32]) -> Result<[u8; 32], PrecompileHalt> {
+        let signer = ecrecover::recover(msg, sig, recid == 1).ok_or(PrecompileHalt::Secp256k1RecoverFailed)?;
+        Ok(Address::from(signer).into_word().0)
+    }
+}
+
+/// Makes this process use evmlift's `ecrecover`. That is only possible before evm2 has used its own.
+pub fn install_ecrecover() {
+    assert!(install_crypto(Recovery));
+}
 
 pub fn compile(codes: &[([u8; 32], &[u8])]) -> (Arc<Programs>, usize) {
     let (programs, compiled) = common::compile(codes);
@@ -87,8 +103,7 @@ impl InterpreterRunner<BaseEvmTypes> for Runner {
             is_static: frame.is_static(),
             env,
         };
-        let mut native =
-            Native { evm: NonNull::from(evm).cast(), frame: NonNull::from(&mut *frame).cast(), target: None };
+        let mut native = Native { evm: NonNull::from(evm).cast(), frame: NonNull::from(&mut *frame).cast() };
         let result = MEMORY.with(|memory| program.call(&mut native, memory, &call));
 
         frame.gas_mut().set_remaining(result.gas_left);
@@ -97,7 +112,7 @@ impl InterpreterRunner<BaseEvmTypes> for Runner {
             Outcome::Success => InstrStop::Return,
             Outcome::Revert => InstrStop::Revert,
             // evm2 treats all halts alike.
-            Outcome::Halt => InstrStop::OutOfGas,
+            Outcome::OutOfGas | Outcome::Halt => InstrStop::OutOfGas,
             Outcome::OutOfMemory | Outcome::InternalError => InstrStop::FatalExternalError,
         };
         store(frame, &result.output);
@@ -118,8 +133,6 @@ fn store(frame: &mut Interpreter<'_, '_, BaseEvmTypes>, data: &[u8]) {
 pub struct Native {
     evm: NonNull<Evm<'static, BaseEvmTypes>>,
     frame: NonNull<Interpreter<'static, 'static, BaseEvmTypes>>,
-    /// Found by `call_target` for the `call` that follows: whose code it runs, and that code.
-    target: Option<(Address, Bytecode)>,
 }
 
 impl Native {
@@ -164,6 +177,9 @@ impl Native {
 }
 
 impl Host for Native {
+    /// Whose code it is, and that code.
+    type Callee = (Address, Bytecode);
+
     fn sload(&mut self, address: &host::Address, key: U256, skip_cold: bool) -> Option<(U256, bool)> {
         let slot = self.evm().sload(address.into(), &key, skip_cold);
         self.unless_skipped(slot.map(|slot| (slot.value, slot.is_cold)), (U256::ZERO, true))
@@ -228,18 +244,18 @@ impl Host for Native {
         self.evm().tx_env().blob_hashes.get(index.saturating_to::<usize>()).copied().unwrap_or_default()
     }
 
-    fn call_target(&mut self, code_address: &host::Address, skip_cold: bool) -> Option<CallTarget> {
+    fn call_target(&mut self, code_address: &host::Address, skip_cold: bool) -> Option<(CallTarget, Self::Callee)> {
         let account = self.evm().load_account(code_address.into(), true, skip_cold);
         let target = account.map(|account| {
             let delegate = account.code.eip7702_address().map(Into::into);
-            self.target = Some((code_address.into(), account.code));
-            CallTarget { is_cold: account.is_cold, is_empty: account.is_empty_for_new_account_gas, delegate }
+            let is_empty = account.is_empty_for_new_account_gas;
+            (CallTarget { is_cold: account.is_cold, is_empty, delegate }, (code_address.into(), account.code))
         });
-        self.unless_skipped(target, CallTarget { is_cold: true, is_empty: false, delegate: None })
+        let skipped = CallTarget { is_cold: true, is_empty: false, delegate: None };
+        self.unless_skipped(target, (skipped, Default::default()))
     }
 
-    fn call(&mut self, request: &CallRequest) -> CallResult {
-        let (code_address, code) = self.target.take().expect("`call_target` comes first");
+    fn call(&mut self, request: &CallRequest, (code_address, code): Self::Callee) -> CallResult {
         let frame = self.frame();
         store(frame, request.input);
         let message = Message::<BaseEvmTypes> {
