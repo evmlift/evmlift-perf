@@ -3,18 +3,18 @@
 Compares [evmlift](https://github.com/evmlift/evmlift) with other EVMs on real transactions, and runs it inside of
 three of them.
 
-**[Full report, with charts](https://evmlift.github.io/evmlift-perf/2026-12-29.html)**, and [its input and results as JSON](reports/2026-12-29.json)
+**[Full report, with charts](https://evmlift.github.io/evmlift-perf/2026-12-31.html)**, and [its input and results as JSON](reports/2026-12-31.json)
 
 | engine | min (ms) | p50 (ms) | max (ms) | speed against revm |
 |---|---|---|---|---|
-| **guillotine + evmlift** | 175.8 | 182.0 | 189.4 | 3.03x |
-| **revm + evmlift** | 181.0 | 187.2 | 196.9 | 2.96x |
-| **evm2 + evmlift** | 187.5 | 194.3 | 202.9 | 2.84x |
-| evm2-jit | 256.7 | 263.7 | 274.6 | 2.09x |
-| guillotine-jit | 296.4 | 305.4 | 317.4 | 1.81x |
-| guillotine | 338.7 | 351.2 | 373.4 | 1.57x |
-| evm2 | 420.2 | 431.0 | 442.9 | 1.28x |
-| revm | 538.1 | 553.0 | 567.0 | 1.00x |
+| **revm + evmlift** | 142.5 | 143.9 | 149.1 | 3.70x |
+| **evm2 + evmlift** | 149.9 | 151.1 | 158.5 | 3.52x |
+| **guillotine + evmlift** | 152.7 | 154.3 | 159.3 | 3.45x |
+| evm2-jit | 232.8 | 235.6 | 244.1 | 2.26x |
+| guillotine-jit | 267.1 | 272.7 | 289.5 | 1.95x |
+| guillotine | 317.8 | 323.3 | 338.8 | 1.64x |
+| evm2 | 403.2 | 405.2 | 409.2 | 1.31x |
+| revm | 526.8 | 532.4 | 542.6 | 1.00x |
 
 Measured with `setup.sh` and `bench.py` on Google Cloud, instance type c4d-standard-8: AMD EPYC 9B45 (Zen 5), 4 cores,
 SMT off, 30 GiB, Debian 13. The engines were built on another Zen 5 CPU. 3 processes of every engine, 40 runs each, on a
@@ -29,8 +29,8 @@ core reserved for them. All engines match the chain on all 2,000 transactions.
   starts, every engine has the state in its own in-memory database, and an EVM that it has used before. In the
   [report of 2026-12-28](https://evmlift.github.io/evmlift-perf/2026-12-28.html), only Guillotine had that, so revm and
   evm2 look slower there.
-- **Only compare times within one report:** machines of the same type differ. The same build of Guillotine takes 7% longer
-  on this one than on that of the previous report.
+- **Only compare times within one report:** machines of the same type differ. The three interpreters are the same as in
+  the [previous report](https://evmlift.github.io/evmlift-perf/2026-12-29.html), but take 4% to 8% less time here.
 - **Same conditions:** all engines are built for the instruction set of the CPU. Those in Rust have the same compiler and
   profile. One session measures all of them, in turns and in random order.
 
@@ -43,7 +43,7 @@ core reserved for them. All engines match the chain on all 2,000 transactions.
 | guillotine-jit | its JIT, set to compile every contract on its first call |
 | evm2 | interpreter of [evm2](https://github.com/alloy-rs/evm2) 1.0.0 ([6ebb434][evm2]), an EVM in Rust |
 | evm2-jit | its LLVM JIT, with all contracts compiled ahead |
-| … + evmlift | the interpreter, with [evmlift](https://github.com/evmlift/evmlift) after 0.1.0 ([8a79766][evmlift], not released yet) in place of the engine's own JIT |
+| … + evmlift | the interpreter, with [evmlift](https://github.com/evmlift/evmlift) after 0.3.0 ([f2a2ea2][evmlift], not released yet) in place of the engine's own JIT |
 
 evmlift is only a compiler and has no interpreter, so it cannot run alone. When a contract is called that evmlift has
 compiled, its native code runs. All other contracts run in the engine's own interpreter. The engine also does everything
@@ -91,6 +91,6 @@ processes.
 [revm]: https://github.com/bluealloy/revm/tree/fbb0028e10fac9ba97316463478bce1284fc0edd
 [guillotine]: https://github.com/evmts/guillotine/tree/a6b1e0cc236735cf88be89c5827d227e7a1d86b4
 [evm2]: https://github.com/alloy-rs/evm2/tree/6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69
-[evmlift]: https://github.com/evmlift/evmlift/tree/8a797667f43deff209e1123147d876bb5304e371
-[batch]: https://github.com/evmlift/evmlift/tree/8a797667f43deff209e1123147d876bb5304e371/corpus/transactions/2026-12
-[hybrid]: https://github.com/evmlift/evmlift/blob/8a79766/crates/evmlift-bench/src/hybrid.rs
+[evmlift]: https://github.com/evmlift/evmlift/tree/f2a2ea2dbe534d05bf3157d6727f4677bf6147b6
+[batch]: https://github.com/evmlift/evmlift/tree/f2a2ea2dbe534d05bf3157d6727f4677bf6147b6/corpus/transactions/2026-12
+[hybrid]: https://github.com/evmlift/evmlift/blob/f2a2ea2/crates/evmlift-bench/src/hybrid.rs
